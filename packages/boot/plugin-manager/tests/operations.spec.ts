@@ -1185,3 +1185,27 @@ it('turns a Bun blocked-postinstall run into a failed run with pending build nam
     else Object.defineProperty(process.versions, 'bun', descriptor)
   }
 })
+
+it('fails a Bun CLI run whose blocked postinstall was captured while streaming output', async () => {
+  const { context } = fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    command.run.mockImplementationOnce(() => result(0, 'Blocked 1 postinstall. Run bun pm untrusted for details.\n'))
+    command.run.mockImplementationOnce(() => result(0, './node_modules/@scope/native @1.0.0\n'))
+    const streamed: string[] = []
+    const blocked = await runProfilePnpm(context, ['add', './local'], {
+      execution: 'cli', outputBytes: 4096, activateNewBundles: false,
+      onOutput: (text, stream) => { streamed.push(`${stream}:${text}`) },
+    })
+    expect(blocked.exitCode).toBe(1)
+    expect(blocked.output).toContain('Blocked 1 postinstall. Run bun pm untrusted for details.')
+    expect(blocked.output).toContain('Ignored build scripts: @scope/native')
+    expect(streamed.join('')).toContain('stdout:Blocked 1 postinstall. Run bun pm untrusted for details.\n')
+    expect(command.run.mock.calls[0]?.[2]).toMatchObject({ stdout: 'pipe', stderr: 'pipe', stdin: 'inherit' })
+    expect(command.run.mock.calls[1]?.[1]).toEqual(['pm', 'untrusted'])
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})

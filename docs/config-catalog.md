@@ -3854,9 +3854,12 @@ export interface PlanModeConfig {
 - `source`: [`packages/boot/plugin-manager/src/index.ts`](../packages/boot/plugin-manager/src/index.ts)
 
 ```ts config-catalog
-/** The pnpm executable, registries, and limits for diagnostics, lookups and connection checks. */
+/** The package manager executable, registries, and limits for diagnostics, lookups and connection checks. */
 export interface Config {
-  /** The pnpm executable name or path; resolved through `PATH` like the `dsh plugin` command. */
+  /**
+   * Package-manager executable name or path, resolved through `PATH`; defaults to `pnpm` on Node and Bun's own
+   * executable on Bun. A custom value selects that executable under either runtime.
+   */
   pnpmCommand?: string
   /** Maximum retained package-operation diagnostic bytes. */
   outputBytes?: number
@@ -3870,11 +3873,11 @@ export interface Config {
   gitTransportTimeoutMs?: number
   /** Maximum time one captured package run may print nothing before the manager terminates it, in milliseconds. */
   idleTimeoutMs?: number
-  /** The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's own configuration names. */
+  /** The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's or Bun's own configuration names. */
   registry?: string
   /**
    * Registries asked in turn, as http(s) URLs, while the one before is unreachable or holds no copy of the package.
-   * A registry outside this set and `registry` is asked alone, and so is the one pnpm's own configuration names
+   * A registry outside this set and `registry` is asked alone, and so is the one pnpm's or Bun's own configuration names
    * unless that is npm's own registry or one of these.
    */
   fallbackRegistries?: string[]

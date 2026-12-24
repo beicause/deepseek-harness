@@ -106,6 +106,21 @@ it('forwards all other commands unchanged and retains package diagnostics', asyn
   expect(stderr.mock.calls.map(call => call[0]).join('')).toContain('pnpm was not found')
 })
 
+it('names trustedDependencies for a failed git-hosted install under Bun', async () => {
+  const { home, stderr } = fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    vi.mocked(runPluginCommand).mockResolvedValue({ exitCode: 1, output: '', truncated: false, logPath: '/profile/log' })
+    expect(await runPlugin('test', ['add', 'git+https://example.com/plugin.git'])).toBe(1)
+    expect(stderr.mock.calls.map(call => call[0]).join('')).toContain(`trustedDependencies in ${join(home, 'profiles', 'test', 'package.json')}`)
+    expect(stderr.mock.calls.map(call => call[0]).join('')).not.toContain('pnpm-workspace.yaml')
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})
+
 it('uses the installation package runtime without changing CLI authentication or output policy', async () => {
   fixture()
   vi.mocked(runPluginCommand).mockResolvedValue({ exitCode: 0, output: '', truncated: false, logPath: '/profile/log' })

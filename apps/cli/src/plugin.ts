@@ -14,6 +14,11 @@ function requireDesktopProfile(dir: string): void {
   }
 }
 
+/** Whether the package command keeps pnpm CLI semantics (explicit launcher command or Node runtime). */
+function usesPnpm(packageManager: ProfileContext['packageManager']): boolean {
+  return packageManager !== undefined || typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string'
+}
+
 /** Parse only DSH-owned commands; all other arguments remain pnpm's responsibility. */
 async function versionCommand(profile: string, args: readonly string[]): Promise<number | undefined> {
   const [command, ...rest] = args
@@ -96,13 +101,18 @@ export async function runPlugin(profile: string, args: readonly string[], packag
       return runProfilePnpm(context, args, options)
     }, { waitMs: 120000 })
     : await runPluginCommand(context, args, options)
-  if (result.exitCode === 127) process.stderr.write('dsh: pnpm was not found; install pnpm and make it available on PATH.\n')
+  const pnpm = usesPnpm(packageManager)
+  if (result.exitCode === 127) process.stderr.write(pnpm
+    ? 'dsh: pnpm was not found; install pnpm and make it available on PATH.\n'
+    : 'dsh: Bun package manager was not found; install Bun and make it available on PATH.\n')
   for (const { name, version, runtimeVersion } of result.incompatible ?? []) {
     process.stderr.write(`dsh: to accept the risk, run: dsh plugin --profile ${profile} allow-version ${name}@${version} --dsh-version ${runtimeVersion} --accept-risk\n`)
   }
   if (result.exitCode !== 0) process.stderr.write(`dsh: plugin command failed; diagnostics: ${result.logPath}\n`)
   if (result.exitCode !== 0 && args.some(argument => /^git\+|^github:|\.git(?:#|$)/.test(argument))) {
-    process.stderr.write(`dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in ${join(resolveProfileDir(profile), 'pnpm-workspace.yaml')}, then re-run\n`)
+    process.stderr.write(pnpm
+      ? `dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in ${join(resolveProfileDir(profile), 'pnpm-workspace.yaml')}, then re-run\n`
+      : `dsh: git-hosted plugins build on install via their prepare script, which Bun blocks until allowed — add the package under trustedDependencies in ${join(resolveProfileDir(profile), 'package.json')}, then re-run\n`)
   }
   return result.exitCode
 }

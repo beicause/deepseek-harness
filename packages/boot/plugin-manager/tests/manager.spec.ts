@@ -1582,7 +1582,7 @@ it('installs and removes with the bundled pnpm when PATH contains no pnpm', asyn
   expect(readProfileManifest('test', dir).dependencies ?? {}).not.toHaveProperty('@test/desktop-manager')
 })
 
-it('uses Bun manager defaults and clears approved installations before a Bun retry', async () => {
+it('uses Bun manager defaults and retries approved builds without clearing installed copies', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
   Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
   try {
@@ -1592,6 +1592,7 @@ it('uses Bun manager defaults and clears approved installations before a Bun ret
     writeFileSync(join(dir, 'pnpm-workspace.yaml'), 'packages: []\nallowBuilds:\n  bun-blocked: set this to true or false\n')
     const blockedPath = join(dir, 'node_modules', 'bun-blocked')
     mkdirSync(blockedPath, { recursive: true })
+    writeFileSync(join(blockedPath, 'keep.txt'), 'installed\n')
     const install = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async () => {
       bundle('bun-bundle', [])
       const manifest = readProfileManifest('test', dir)
@@ -1605,13 +1606,37 @@ it('uses Bun manager defaults and clears approved installations before a Bun ret
 
     expect(result.error).toBeUndefined()
     expect(result.packageResult?.exitCode).toBe(0)
-    expect(existsSync(blockedPath)).toBe(false)
+    expect(readFileSync(join(blockedPath, 'keep.txt'), 'utf8')).toBe('installed\n')
     expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))).toMatchObject({ trustedDependencies: ['bun-blocked'] })
     const options = install.mock.calls[0]?.[2]
     expect(options).toMatchObject({ execution: 'service' })
     expect(options).not.toHaveProperty('command')
     expect(options).not.toHaveProperty('args')
     expect(chunks.at(-1)).toMatchObject({ argv: ['bun', 'add', 'bun-bundle'], exitCode: 0 })
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})
+
+it('keeps an explicitly configured pnpm command under Bun', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    const { manager, dir, bundle } = await fixture('startup', false, undefined, { pnpmCommand: 'pnpm' })
+    const install = vi.spyOn(operations, 'runProfilePnpm').mockImplementation(async () => {
+      bundle('bun-bundle', [])
+      const manifest = readProfileManifest('test', dir)
+      manifest.dependencies = { ...manifest.dependencies, 'bun-bundle': '1.0.0' }
+      writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+      return { exitCode: 0, output: '', truncated: false, logPath: join(dir, 'pnpm.log') }
+    })
+    onTestFinished(() => { install.mockRestore() })
+
+    const result = await manager.installBundle('bun-bundle', { enabled: false })
+
+    expect(result.error).toBeUndefined()
+    expect(install.mock.calls[0]?.[2]).toMatchObject({ execution: 'service', command: 'pnpm' })
   } finally {
     if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
     else Object.defineProperty(process.versions, 'bun', descriptor)

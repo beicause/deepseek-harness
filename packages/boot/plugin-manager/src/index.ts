@@ -40,7 +40,7 @@ import { PluginManagerError, readProfileState } from './error.ts'
 import { installPluginReference } from './plugin-reference.ts'
 import { approveBuilds, recordPendingBuilds } from './build-approval.ts'
 import {
-  clearBunApprovedPackages, isBunRuntime, profilePackageFiles, resolvePackageManager,
+  isBunRuntime, profilePackageFiles, resolvePackageManager,
   translatePackageManagerArgs, type PackageManagerBackend,
 } from './package-manager.ts'
 import { checkGitConnection, checkGithubConnection, type GithubConnectionFailure } from './github-connection.ts'
@@ -342,7 +342,7 @@ declare module '@deepseek-ai/cordis' {
 export class PluginManager extends TypertRemoteService {
   static inject = ['loader', 'profileContext']
   static Config: z<Config> = z.object({
-    pnpmCommand: z.string().default('pnpm'),
+    pnpmCommand: z.string(),
     outputBytes: z.number().step(1).min(1).default(16384),
     lockWaitMs: z.number().step(1).min(0).default(120000),
     inspectTimeoutMs: z.number().step(1).min(1000).default(20000),
@@ -374,7 +374,6 @@ export class PluginManager extends TypertRemoteService {
   private readonly githubConnectionTimeoutMs: number
   private readonly gitTransportTimeoutMs: number
   private readonly idleTimeoutMs: number
-  private readonly pnpmCommand: string
   private readonly packageManagerOptions: { command?: string; args?: readonly string[]; env?: Readonly<Record<string, string>> }
   private readonly packageManagerBackend: PackageManagerBackend
   private readonly versionListLimit: number
@@ -405,9 +404,9 @@ export class PluginManager extends TypertRemoteService {
     this.githubConnectionTimeoutMs = (config as Required<Config>).githubConnectionTimeoutMs
     this.gitTransportTimeoutMs = (config as Required<Config>).gitTransportTimeoutMs
     this.idleTimeoutMs = (config as Required<Config>).idleTimeoutMs
-    this.pnpmCommand = (config as Required<Config>).pnpmCommand
+    const pnpmCommand = config.pnpmCommand ?? (isBunRuntime() ? undefined : 'pnpm')
     this.packageManagerOptions = this.profile.packageManager
-      ?? (this.pnpmCommand === 'pnpm' && isBunRuntime() ? {} : { command: this.pnpmCommand })
+      ?? (pnpmCommand === undefined ? {} : { command: pnpmCommand })
     this.packageManagerBackend = resolvePackageManager(this.packageManagerOptions).backend
     this.versionListLimit = (config as Required<Config>).versionListLimit
     this.versionLookupConcurrency = (config as Required<Config>).versionLookupConcurrency
@@ -1086,7 +1085,6 @@ export class PluginManager extends TypertRemoteService {
       }
       if (options?.approvedBuilds !== undefined) {
         await approveBuilds(this.profile.dir, options.approvedBuilds, this.packageManagerBackend)
-        if (this.packageManagerBackend === 'bun') await clearBunApprovedPackages(this.profile.dir, options.approvedBuilds)
         result.approvedBuilds = options.approvedBuilds
       }
       const files = await this.readRestoredFiles()

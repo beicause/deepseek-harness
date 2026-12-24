@@ -1,6 +1,5 @@
 /** Runtime selection and argument adaptation for profile package operations. */
 import { readFileSync } from 'node:fs'
-import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** Package manager executable semantics a profile operation uses. */
@@ -106,65 +105,6 @@ export function untrustedPackageNames(output: string): string[] {
     if (name !== undefined && !names.includes(name)) names.push(name)
   }
   return names
-}
-
-/** Whether a manifest key is a package name that can address one node_modules path. */
-function isPackageName(name: string): boolean {
-  if (!/^(?:@[^/\s]+\/)?[^/\s]+$/.test(name)) return false
-  return name.split('/').every(part => part !== '' && part !== '.' && part !== '..')
-}
-
-/**
- * Remove installed copies of approved packages so Bun's retry runs their lifecycle scripts.
- * Bun skips a package's scripts when its files are already installed, so an approved retry must
- * reinstall them; only package directories are removed and other node_modules entries stay.
- * @param dir Profile directory whose node_modules tree is searched.
- * @param names Approved package names; entries that are not package names are ignored.
- * @returns Resolves after matching package directories are removed.
- */
-export async function clearBunApprovedPackages(dir: string, names: readonly string[]): Promise<void> {
-  const wanted = new Set(names.filter(isPackageName))
-  if (wanted.size === 0) return
-  const pending: string[] = [join(dir, 'node_modules')]
-  const seen = new Set<string>()
-  while (pending.length > 0) {
-    const modules = pending.pop()
-    if (modules === undefined || seen.has(modules)) continue
-    seen.add(modules)
-    let entries
-    try { entries = await readdir(modules, { withFileTypes: true }) } catch (_error) {
-      // An absent or unreadable node_modules tree has no installed copy to clear.
-      continue
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue
-      const path = join(modules, entry.name)
-      if (entry.name.startsWith('@')) {
-        if (!entry.isDirectory()) continue
-        let scoped
-        try { scoped = await readdir(path, { withFileTypes: true }) } catch (_error) {
-          // An unreadable scope has no installed copy to clear.
-          continue
-        }
-        for (const child of scoped) {
-          if (child.name.startsWith('.')) continue
-          const childPath = join(path, child.name)
-          if (wanted.has(`${entry.name}/${child.name}`) && (child.isDirectory() || child.isSymbolicLink())) {
-            await rm(childPath, { recursive: true, force: true })
-          } else if (child.isDirectory()) {
-            pending.push(join(childPath, 'node_modules'))
-          }
-        }
-        continue
-      }
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-      if (wanted.has(entry.name)) {
-        await rm(path, { recursive: true, force: true })
-        continue
-      }
-      if (entry.isDirectory()) pending.push(join(path, 'node_modules'))
-    }
-  }
 }
 
 /** Read a UTF-8 file, treating any read failure as an absent configuration source. */

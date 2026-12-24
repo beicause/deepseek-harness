@@ -41,7 +41,7 @@ export interface PackageOperationOptions {
   args?: readonly string[]
   /** Application runtime environment, applied only to this package operation. */
   env?: Readonly<Record<string, string>>
-  /** CLI inherits authentication and terminal descriptors; service scrubs secrets and captures output. */
+  /** CLI inherits authentication and stdin; service scrubs secrets. Bun CLI captures and forwards output to detect blocked postinstalls. */
   execution: 'cli' | 'service'
   signal?: AbortSignal
   outputBytes: number
@@ -52,7 +52,8 @@ export interface PackageOperationOptions {
    * Terminate the run once its captured output has been silent for this long, in
    * milliseconds. A run stopped this way reports `timedOut`; without a bound, a
    * child that stops progressing without exiting holds its caller forever. A run
-   * with inherited descriptors captures nothing and is never bound.
+   * with inherited descriptors captures nothing and is never bound. Bun CLI runs
+   * capture output, but only service runs pass this option.
    */
   idleTimeoutMs?: number
   /** Bound on the pre-install registry lookup, in milliseconds; without one a fixed bound applies. */
@@ -388,16 +389,19 @@ export async function runProfilePnpm(
   }
   if (preflight.length > 0) return await rejected(preflight, 'nothing was installed')
   const cancellation = new AbortController()
-  // A service run captures output, so execa terminates the tree it leads when the
-  // run is killed: a lifecycle script outlives the pnpm process that started it.
-  // The CLI keeps the caller's process group, so an interrupt still reaches it.
+  // Service runs and Bun CLI runs capture output so blocked postinstalls are detected;
+  // Bun forwards the captured chunks through `onOutput`. A service run's execa also
+  // terminates the tree it leads when killed, because a lifecycle script outlives the
+  // process that started it. The CLI keeps the caller's process group, so an interrupt
+  // still reaches it.
   const grouped = leadsOwnGroup(options.execution)
+  const capture = options.execution === 'service' || backend === 'bun'
   const child = execa(invocation.command, translatePackageManagerArgs(backend, [
     ...invocation.args, ...args.map(arg => anchorPathSpec(arg, context.cwd)),
   ]), {
     cwd: dir, env: environment, extendEnv: false, reject: false,
-    stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
-    stderr: options.execution === 'cli' ? 'inherit' : 'pipe',
+    stdout: capture ? 'pipe' : 'inherit',
+    stderr: capture ? 'pipe' : 'inherit',
     killDescendants: options.execution === 'service',
     buffer: false, stdin: options.execution === 'cli' ? 'inherit' : 'ignore', cancelSignal: options.signal === undefined
       ? cancellation.signal : AbortSignal.any([cancellation.signal, options.signal]),
@@ -449,8 +453,8 @@ export async function runProfilePnpm(
   // The drain decides whether a failure surfaces, so each reading is claimed now:
   // an unclaimed rejection would be reported as unhandled while the pipes drain.
   for (const collector of collectors) void collector.catch(() => { /* reported through `failure` and the settled readings */ })
-  // Inherited descriptors hand pnpm the terminal, so there is no captured output
-  // for a silence bound to observe: it would fire on a healthy run.
+  // Node CLI runs inherit the terminal, so there is no captured output for a silence
+  // bound to observe: it would fire on a healthy run.
   if (collectors.length > 0) armIdle()
   let exitCode: number
   try {

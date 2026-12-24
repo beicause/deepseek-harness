@@ -1,10 +1,10 @@
 /** Runtime selection, argument translation, and Bun configuration for profile package operations. */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import {
-  clearBunApprovedPackages, hasBlockedBunPostinstalls, isBunRuntime, profilePackageFiles, readBunProfileRegistry,
+  hasBlockedBunPostinstalls, isBunRuntime, profilePackageFiles, readBunProfileRegistry,
   resolvePackageManager, translatePackageManagerArgs, untrustedPackageNames,
 } from '../src/package-manager.ts'
 
@@ -111,26 +111,4 @@ it('ignores an unset XDG_CONFIG_HOME and invalid registry values', () => {
   expect(readBunProfileRegistry(profile, { HOME: home })).toBe('https://home.example/')
   writeFileSync(join(profile, '.npmrc'), 'registry=not a url\n')
   expect(readBunProfileRegistry(profile, { HOME: home })).toBeNull()
-})
-
-it('clears approved Bun package copies at every node_modules depth without touching other packages', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'bun-approved-'))
-  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
-  const dir = join(root, 'profile')
-  const modules = join(dir, 'node_modules')
-  for (const relative of ['native', '@scope/other', 'parent/node_modules/child', 'parent/node_modules/keep', '@scope/keep']) {
-    mkdirSync(join(modules, relative), { recursive: true })
-  }
-  writeFileSync(join(modules, 'native', 'index.js'), 'export {}\n')
-  mkdirSync(join(root, 'outside'), { recursive: true })
-  writeFileSync(join(root, 'outside', 'keep'), 'outside\n')
-
-  await clearBunApprovedPackages(dir, ['native', '@scope/other', 'child', '../outside', '@scope/', '', 'missing'])
-
-  expect(existsSync(join(modules, 'native'))).toBe(false)
-  expect(existsSync(join(modules, '@scope/other'))).toBe(false)
-  expect(existsSync(join(modules, 'parent/node_modules/child'))).toBe(false)
-  expect(existsSync(join(modules, 'parent/node_modules/keep'))).toBe(true)
-  expect(existsSync(join(modules, '@scope/keep'))).toBe(true)
-  expect(existsSync(join(root, 'outside', 'keep'))).toBe(true)
 })
