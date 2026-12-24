@@ -10,10 +10,7 @@ import { validateBindings } from './bindings.ts'
 import type { PolicyProcesses } from './policy-processes.ts'
 import { ProgramWorker } from './worker.ts'
 import { quietRuntimeCall } from './environment.ts'
-
-interface BunTranspiler {
-  transformSync(source: string): string
-}
+import { stripTypeScriptPreservingPositions } from './type-strip.ts'
 
 /** Runtime-selected TypeScript syntax erasure. */
 interface RuntimeErase {
@@ -21,18 +18,10 @@ interface RuntimeErase {
   erase(source: string): string
 }
 
-function bunRuntimeTranspiler(): { new (options: { loader: 'ts' }): BunTranspiler } | undefined {
-  return (globalThis as { Bun?: { Transpiler?: new (options: { loader: 'ts' }) => BunTranspiler } }).Bun?.Transpiler
-}
-
-const runtimeErase: RuntimeErase = bunRuntimeTranspiler() !== undefined
+const runtimeErase: RuntimeErase = typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string'
   ? {
     name: 'Bun',
-    erase: (source) => {
-      const Transpiler = bunRuntimeTranspiler()
-      if (Transpiler === undefined) throw new Error('ptc-runtime-node: Bun.Transpiler is unavailable')
-      return new Transpiler({ loader: 'ts' }).transformSync(source)
-    },
+    erase: stripTypeScriptPreservingPositions,
   }
   : {
     name: 'Node',
@@ -42,6 +31,8 @@ const runtimeErase: RuntimeErase = bunRuntimeTranspiler() !== undefined
       return strip(source)
     },
   }
+
+const apiSurface = runtimeErase.name === 'Bun' ? 'Node-compatible APIs' : 'Node APIs'
 
 /** Syntax, state retention and model guidance selected during provider construction. */
 export interface ExecutionMode {
@@ -177,7 +168,7 @@ const RETAINED_STATE_INSTRUCTIONS = 'Timeout and cancellation results say whethe
 /** Scoped REPL guidance; its output sentence is shared with the other modes. */
 function scopedReplMode(outputInstructions: string, disableNodeApi: boolean): ExecutionMode {
   const environmentGuidance = disableNodeApi
-    ? 'Module loading (import, require, and module), WebAssembly, Web/network APIs (including fetch), and Node APIs (including process and Buffer) are unavailable.'
+    ? `Module loading (import, require, and module), WebAssembly, Web/network APIs (including fetch), and ${apiSurface} (including process and Buffer) are unavailable.`
     : 'Use await import(...) for modules; require and module are unavailable. Relative import specifiers resolve from the working directory of this environment\'s first program, while process.cwd() and relative file paths follow each program\'s working directory. Direct filesystem access follows the environment\'s launch-time sandbox policy; process.env starts empty.'
   return {
     format: 'scoped-repl',
@@ -197,7 +188,7 @@ function resolveMode(config: ResolvedConfig): ExecutionMode {
     case 'per-call': return {
       format: 'function-body',
       retainsState: false,
-      executionInstructions: `The program is the body of an async TypeScript function; only erasable syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level await and return are supported. ${outputInstructions} Each call runs in a fresh ${runtimeErase.name} process. Node APIs are available through await import(...). Relative paths use the supplied working directory; process.env starts empty. Direct filesystem access follows this execution\'s sandbox policy.`,
+      executionInstructions: `The program is the body of an async TypeScript function; only erasable syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level await and return are supported. ${outputInstructions} Each call runs in a fresh ${runtimeErase.name} process. ${apiSurface} are available through await import(...). Relative paths use the supplied working directory; process.env starts empty. Direct filesystem access follows this execution\'s sandbox policy.`,
       stripTypes(program) {
         const stripped = stripTypeScript(STRIP_PREFIX + program + STRIP_SUFFIX)
         return stripped.slice(STRIP_PREFIX.length, stripped.length - STRIP_SUFFIX.length)
@@ -206,7 +197,7 @@ function resolveMode(config: ResolvedConfig): ExecutionMode {
     case 'persistent-in-memory': {
       if (config.replScoped) return scopedReplMode(outputInstructions, disableNodeApi)
       const environmentGuidance = disableNodeApi
-        ? 'Module loading (import, require, and module), Web/network APIs (including fetch), and Node APIs (including process and Buffer) are unavailable. '
+        ? `Module loading (import, require, and module), Web/network APIs (including fetch), and ${apiSurface} (including process and Buffer) are unavailable. `
         : 'Use await import(...) for modules. Direct filesystem access follows the environment\'s launch-time sandbox policy; process.env starts empty. '
       return {
         format: 'repl',
@@ -224,7 +215,7 @@ function resolveMode(config: ResolvedConfig): ExecutionMode {
       }
       let environmentGuidance: string
       if (disableNodeApi) {
-        environmentGuidance = 'Module loading (import, require, and module), eval, new Function, WebAssembly, Web/network APIs (including fetch), and Node APIs (including process and Buffer) are unavailable.'
+        environmentGuidance = `Module loading (import, require, and module), eval, new Function, WebAssembly, Web/network APIs (including fetch), and ${apiSurface} (including process and Buffer) are unavailable.`
       } else {
         const sandboxScope = config.scriptPersistence
           ? 'Direct filesystem access follows the environment\'s launch-time sandbox policy; process.env starts empty.'

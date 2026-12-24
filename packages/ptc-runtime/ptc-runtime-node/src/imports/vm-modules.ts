@@ -2,7 +2,7 @@
 import * as vm from 'node:vm'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname, extname, isAbsolute } from 'node:path'
+import { dirname, extname, isAbsolute, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { types } from 'node:util'
 import * as nodeModule from 'node:module'
@@ -244,12 +244,18 @@ function bunResolveRuntime(): BunResolveRuntime | undefined {
   return (globalThis as { Bun?: BunResolveRuntime }).Bun
 }
 
+function isRelativeSpecifier(specifier: string): boolean {
+  return specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')
+}
+
 /** Bun has no synchronous resolver hooks; use its ESM resolver against the importing file. */
 function resolveBunImport(specifier: string, parentURL: string): ResolveFnOutput {
   const bun = bunResolveRuntime()
   if (bun === undefined) throw new Error('PTC imports require Node module.registerHooks or Bun.resolveSync')
   const parent = parentURL.startsWith('file:') ? fileURLToPath(parentURL) : parentURL
-  const resolved = bun.resolveSync(specifier, parent, true)
+  // Bun resolves relative specifiers only when the parent names a directory.
+  const resolutionParent = isRelativeSpecifier(specifier) && !parentURL.endsWith('/') && !parent.endsWith(sep) ? dirname(parent) : parent
+  const resolved = bun.resolveSync(specifier, resolutionParent, true)
   if (!isAbsolute(resolved)) return { url: resolved, format: resolved.startsWith('node:') ? 'builtin' : undefined }
   return { url: pathToFileURL(resolved).href, format: fileFormat(resolved) }
 }

@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire, isBuiltin } from 'node:module'
 import { basename, dirname, join, sep, toNamespacedPath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isBunRuntime } from './runtime.ts'
 
 /** Package fields Node's resolver consumes; exports and imports hold JSON values. */
 interface PackageConfig {
@@ -146,10 +147,11 @@ export class PackageManifests {
    * Expire cached configuration for one package directory. Loaded modules stay evaluated; later resolutions and
    * format checks read the manifest on disk.
    * @param manifest - absolute path of the changed `package.json`.
+   * @returns `true` when Node's resolution caches were cleared; `false` when the runtime exposes none.
    */
-  invalidate(manifest: string): void {
+  invalidate(manifest: string): boolean {
     // Bun exposes neither Node's ESM resolver cache nor the internal binding these hooks replace.
-    if (typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string') return
+    if (isBunRuntime()) return false
     const native = this.installPackageHooks()
     const directory = dirname(manifest)
     this.directories.add(directory)
@@ -161,6 +163,7 @@ export class PackageManifests {
     const cache = captureEsmResolveCache(native, directoryURL)
     /* v8 ignore else -- asynchronous loader hooks own a separate cache; loader-thread invalidation is deferred */
     if (cache !== undefined) Map.prototype.clear.call(cache)
+    return true
   }
 
   /** Restore every replaced Node method this instance installed. */

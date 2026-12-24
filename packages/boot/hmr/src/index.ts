@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-cmdline'
 import { handleError } from './error.ts'
 import { PackageManifests } from './package-manifest.ts'
 import { ModuleFiles } from './module-files.ts'
+import { isBunRuntime } from './runtime.ts'
 import type {} from '@deepseek-ai/cordis-plugin-timer'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -315,15 +316,16 @@ class Hmr extends Service {
   }
 
   /**
-   * The cached ES module job for a URL. The packed worker loader exposes no Node module cache; native Node
-   * retains this cache even when asynchronous module hooks run in a separate thread.
+   * The cached ES module job for a URL. Bun and the packed worker loader expose no Node module cache; native
+   * Node retains this cache even when asynchronous module hooks run in a separate thread.
    */
   private esmJob(url: string): ModuleJob | undefined {
     return this.hasEsmCache() ? this.internal.loadCache.get(url) : undefined
   }
 
-  /** Whether this thread keeps a Node ES module cache; the packed worker loader keeps none. */
+  /** Whether this thread keeps a Node ES module cache; Bun and the packed worker loader keep none. */
   private hasEsmCache(): boolean {
+    if (isBunRuntime()) return false
     const cache: unknown = Reflect.get(this.internal, 'loadCache')
     return cache !== undefined
   }
@@ -415,6 +417,9 @@ class Hmr extends Service {
     }
 
     const { loader } = this.ctx
+    if (isBunRuntime()) {
+      this.ctx.logger.warn('module replacement is unavailable under Bun; changed module code and package manifests require a restart. Configuration recomposition remains available.')
+    }
     const { root, ignored } = this.config
     if (!this.config.base) {
       this.ctx.logger.info('watching %o', root)
@@ -446,15 +451,17 @@ class Hmr extends Service {
         if (!await this.applicationReady) return
         const batch = [...changed]
         changed.clear()
+        const bun = isBunRuntime()
         const includes = new Set<Include>()
+        const restartRequired = new Set<string>()
         let fullReload = false
         for (const path of batch) {
           const filename = canonicalPath(resolve(watchBaseDir, path))
           const configuredFilename = resolve(this.baseDir, path)
           if (this.configPaths.has(filename) || this.configPaths.has(configuredFilename)) continue
           const isManifest = basename(filename) === 'package.json' && !filename.includes(`${sep}node_modules${sep}`)
-          if (isManifest) {
-            this.manifests.invalidate(filename)
+          if (isManifest && !this.manifests.invalidate(filename) && bun) {
+            restartRequired.add(filename)
           }
           const url = pathToFileURL(filename).href
           if (this.externals.has(url)) {
@@ -469,7 +476,13 @@ class Hmr extends Service {
           const include = [...loader.entries()].map(entry => entry.subtree as Include | undefined)
             .find(tree => tree?.filename === filename || tree?.filename === configuredFilename)
           if (include !== undefined) includes.add(include)
-          else this.ctx.emit('hmr/change', url)
+          else {
+            this.ctx.emit('hmr/change', url)
+            if (bun) restartRequired.add(filename)
+          }
+        }
+        if (restartRequired.size > 0) {
+          this.ctx.logger.warn('changed files require a restart because module replacement is unavailable under Bun: %o', [...restartRequired])
         }
         if (!fullReload && includes.size === 0 && this.stashed.size === 0) return
         if (fullReload) {

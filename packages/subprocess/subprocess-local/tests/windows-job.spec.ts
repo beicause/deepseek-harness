@@ -191,6 +191,33 @@ describe('Windows parent runner contract', () => {
     expect(result.stderr).toBe(child.targetStderr)
   })
 
+  it('places the delimiter after the Bun script entry and before target argv', () => {
+    const versions = process.versions as NodeJS.ProcessVersions & { bun?: string }
+    const original = Object.getOwnPropertyDescriptor(versions, 'bun')
+    try {
+      Object.defineProperty(versions, 'bun', { configurable: true, value: '1.5.0' })
+      const script = launch()
+      expect(script.spawn).toHaveBeenCalledWith('C:\\node.exe', [
+        'C:\\runner.js', '--', '--', 'tool.exe', 'literal arg',
+      ], expect.any(Object))
+
+      const child = new FakeChild()
+      const spawn = vi.fn((_command: string, _args: readonly string[], _options: unknown) => child)
+      const result = launchWindowsJob(spec, { TARGET: 'yes' }, {
+        spawn: spawn as never,
+        runnerInvocation: ['C:\\runner.exe'],
+      })
+      expect(spawn).toHaveBeenCalledWith('C:\\runner.exe', ['--', 'tool.exe', 'literal arg'], expect.any(Object))
+      child.emit('spawn')
+      child.emit('message', { type: 'target-exit', exitCode: 0 })
+      child.exit(0, null)
+      void result
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(versions, 'bun')
+      else Object.defineProperty(versions, 'bun', original)
+    }
+  })
+
   it('carries a null-device fd 4 for ignored stdin and closes the parent descriptor after spawn', () => {
     const child = new FakeChild()
     const ignored = {

@@ -23,15 +23,25 @@ vi.mock('chokidar', async (original) => {
   } }
 })
 
-async function fixture(config: Partial<Hmr.Config> = {}) {
+async function fixture(config: Partial<Hmr.Config> = {}, prepare?: (ctx: Context) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hmr-coordination-'))
   const ctx = new Context()
   ctx.baseUrl = pathToFileURL(dir).href + '/'
   onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(dir, { recursive: true, force: true }) })
   await ctx.plugin(Loader)
   await ctx.plugin(Timer)
+  prepare?.(ctx)
   const provider = await ctx.plugin(Hmr, { root: [], ignored: [], debounce: 0, ...config })
   return { ctx, dir, hmr: ctx.hmr, provider }
+}
+
+function mockBunVersion(): void {
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  onTestFinished(() => {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  })
 }
 
 it('serializes mutations, rejects nesting and keeps the queue usable after failure', async () => {
@@ -231,6 +241,54 @@ it('starts without a process entry module', async () => {
   onTestFinished(() => { process.argv = argv })
   const { hmr } = await fixture()
   await hmr.runExclusive(async () => {})
+})
+
+it('warns that Bun cannot replace modules while keeping Include refresh available', async () => {
+  mockBunVersion()
+  const warnings: unknown[][] = []
+  let restoreWarn = () => {}
+  const { ctx, dir, hmr } = await fixture({}, (ctx) => {
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args) => { warnings.push(args) })
+    restoreWarn = () => { warn.mockRestore() }
+  })
+  onTestFinished(() => { restoreWarn() })
+  const unavailable = (): unknown[][] => warnings.filter(([format]) => String(format).includes('module replacement is unavailable under Bun'))
+  expect(unavailable()).toHaveLength(1)
+  warnings.length = 0
+
+  const moduleWatcher = watchers.at(-1)!
+  const imported = vi.spyOn(ctx.loader, 'import').mockResolvedValue(Include)
+  onTestFinished(() => { imported.mockRestore() })
+  const includeFile = join(dir, 'nested.yml')
+  writeFileSync(includeFile, '[]\n')
+  const id = await ctx.loader.create({ name: 'include', config: { path: pathToFileURL(includeFile).href } })
+  await ctx.loader.await()
+  const refresh = vi.spyOn(ctx.loader.resolve(id).subtree as Include, 'refresh')
+
+  const changed = Promise.withResolvers<string>()
+  ctx.on('hmr/change', (url) => { changed.resolve(url) })
+  const source = join(dir, 'source.mjs')
+  writeFileSync(source, 'export {}')
+  moduleWatcher.emit('change', source)
+  expect(await changed.promise).toBe(pathToFileURL(join(realpathSync(dir), 'source.mjs')).href)
+  await hmr.runExclusive(async () => {})
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]?.[0]).toContain('changed files require a restart')
+  expect(warnings[0]?.[1]).toContain(join(realpathSync(dir), 'source.mjs'))
+  warnings.length = 0
+
+  moduleWatcher.emit('change', includeFile)
+  await vi.waitFor(() => { expect(refresh).toHaveBeenCalledOnce() })
+  await hmr.runExclusive(async () => {})
+  expect(warnings).toHaveLength(0)
+
+  const manifest = join(dir, 'package.json')
+  writeFileSync(manifest, '{}')
+  moduleWatcher.emit('change', manifest)
+  await vi.waitFor(() => { expect(warnings).toHaveLength(1) })
+  await hmr.runExclusive(async () => {})
+  expect(warnings[0]?.[0]).toContain('changed files require a restart')
+  expect(warnings[0]?.[1]).toContain(join(realpathSync(dir), 'package.json'))
 })
 
 it('rebinds configuration handlers when its provider is reconfigured within a reload', async () => {

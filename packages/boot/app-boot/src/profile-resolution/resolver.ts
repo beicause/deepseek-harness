@@ -110,9 +110,7 @@ function toBunPluginResult(result: ResolveResult): BunPluginResult {
 }
 
 function registerBunEsmLayer(bun: BunRuntime, layer: BunEsmLayer): () => void {
-  bunEsmLayers.push(layer)
   if (!bunEsmPluginInstalled) {
-    bunEsmPluginInstalled = true
     bun.plugin({
       name: '@deepseek-ai/dsh-app-boot/profile-resolution',
       setup(build) {
@@ -150,7 +148,11 @@ function registerBunEsmLayer(bun: BunRuntime, layer: BunEsmLayer): () => void {
         })
       },
     })
+    // Bun cannot remove runtime plugins; the plugin stays installed and passes
+    // through whenever the last layer is unregistered.
+    bunEsmPluginInstalled = true
   }
+  bunEsmLayers.push(layer)
   return () => {
     const index = bunEsmLayers.lastIndexOf(layer)
     if (index >= 0) bunEsmLayers.splice(index, 1)
@@ -1098,6 +1100,10 @@ export function installRuntimeInterception(
 
   const originalFilename = Reflect.get(cjs, '_resolveFilename')
   let delegatedCjs = 0
+  /** Bun ignores synthetic parent paths, so route the explicit search paths through its options.paths. */
+  const bunSearchOptions = (searchPaths: readonly string[], options?: CommonJsOptions): CommonJsOptions | undefined => (
+    bun === undefined ? options : { ...options, paths: [...searchPaths] }
+  )
   const resolveRoutedCjs = (
     request: string, routed: Exclude<ResolutionRoute, { kind: 'native' }>,
     parent: CommonJsParent, main: boolean, options?: CommonJsOptions,
@@ -1107,11 +1113,12 @@ export function installRuntimeInterception(
     // Late parent assignment preserves Node's require stack without publishing this routing anchor in parent.children.
     synthetic.parent = parent
     synthetic.filename = anchor
-    synthetic.paths = routed.kind === 'interception'
+    const searchPaths = routed.kind === 'interception'
       ? packageSearchPaths(routed.entry, request, cjs)
       : cjs._nodeModulePaths(dirname(anchor))
+    synthetic.paths = searchPaths
     try {
-      return originalFilename.call(cjs, request, synthetic, main, options)
+      return originalFilename.call(cjs, request, synthetic, main, bunSearchOptions(searchPaths, options))
     } catch (error) {
       return throwWithoutCjsAnchor(error, anchor)
     }
@@ -1125,7 +1132,7 @@ export function installRuntimeInterception(
     synthetic.filename = parentFilename
     synthetic.paths = [...searchPaths]
     const options = conditions === undefined ? undefined : { conditions }
-    return originalFilename.call(cjs, request, synthetic, main, options)
+    return originalFilename.call(cjs, request, synthetic, main, bunSearchOptions(searchPaths, options))
   }
   const resolvePackageImportCjs = (
     target: { specifier: string; parentURL: string }, conditions: Iterable<string>,

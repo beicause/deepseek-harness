@@ -146,7 +146,7 @@ export function launchWindowsJob(
   try {
     child = (internals.spawn ?? spawn)(command, [
       ...prefix,
-      ...runnerTargetDelimiter(),
+      ...runnerTargetDelimiter(invocation),
       ...spec.argv,
     ], {
       cwd: process.cwd(),

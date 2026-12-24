@@ -147,7 +147,7 @@ PTC 消费方按 [dsh-tool-registry-ptc](../../core/tool-registry-ptc/README.zh.
 
 Host 负责策略、截止时间、绑定查找和进程清理。子进程负责程序求值与绑定代理；即使使用预期的控制描述符，模型编写的代码仍是不可信对端。
 
-`createExecution()` 在提供方加载时一次性确定配置对应的语法、类型擦除、模型指导和进程生命周期。提供方处理执行准入与取消。统一的执行所有者创建临时进程，或在启用状态保留时复用所有者的进程；二者都由 `ProgramWorker` 负责启动、截止时间、绑定分派和清理。子进程会丢弃运行时自身触发的实验性功能警告（`vm.USE_MAIN_CONTEXT_DEFAULT_LOADER` 和 `stripTypeScriptTypes`），它们不会进入程序输出；程序自己发出的警告照常打印，宿主擦除类型时也不打印 `stripTypeScriptTypes` 警告。Bun 下宿主选择 `Bun.Transpiler({ loader: 'ts' }).transformSync` 擦除类型。共用的子进程循环根据本次执行数据选择 `createProgramEvaluator()`；异步函数、REPL、Script 和 scoped REPL 实现提供全局变量、求值与清理操作，与进程生命周期独立。运行时等待初始化求值结束，不等待或展开其完成值；随后等待 Host 确认，再执行用户程序。求值器报告完成时立即结算用户程序；随后运行的微任务不能再输出内容或调用绑定。REPL 诊断也可以结算当前运行。scoped REPL 求值器还接受三个创建参数：`strict`（默认开）、`codeGeneration`（默认关）和 `finalExpression`（默认开）。运行时总是取默认值，scoped REPL 的模型说明描述的也是默认值；其他取值是设计上为以后的配置预留的，两种状态都有测试。重复声明通知同样是预留的钩子，不输出任何内容。[`ScopedReplEvaluatorOptions`](src/evaluators/scoped-repl-evaluator.ts) 记录每个参数改变什么。
+`createExecution()` 在提供方加载时一次性确定配置对应的语法、类型擦除、模型指导和进程生命周期。提供方处理执行准入与取消。统一的执行所有者创建临时进程，或在启用状态保留时复用所有者的进程；二者都由 `ProgramWorker` 负责启动、截止时间、绑定分派和清理。子进程会丢弃运行时自身触发的实验性功能警告（`vm.USE_MAIN_CONTEXT_DEFAULT_LOADER` 和 `stripTypeScriptTypes`），它们不会进入程序输出；程序自己发出的警告照常打印，宿主擦除类型时也不打印 `stripTypeScriptTypes` 警告。Bun 下宿主通过 TypeScript 编译器 API 擦除类型，保留源码中的每个字符位置，并拒绝不可擦除的语法而不是转换它。共用的子进程循环根据本次执行数据选择 `createProgramEvaluator()`；异步函数、REPL、Script 和 scoped REPL 实现提供全局变量、求值与清理操作，与进程生命周期独立。运行时等待初始化求值结束，不等待或展开其完成值；随后等待 Host 确认，再执行用户程序。求值器报告完成时立即结算用户程序；随后运行的微任务不能再输出内容或调用绑定。REPL 诊断也可以结算当前运行。scoped REPL 求值器还接受三个创建参数：`strict`（默认开）、`codeGeneration`（默认关）和 `finalExpression`（默认开）。运行时总是取默认值，scoped REPL 的模型说明描述的也是默认值；其他取值是设计上为以后的配置预留的，两种状态都有测试。重复声明通知同样是预留的钩子，不输出任何内容。[`ScopedReplEvaluatorOptions`](src/evaluators/scoped-repl-evaluator.ts) 记录每个参数改变什么。
 
 ### 启动与控制
 
@@ -244,7 +244,7 @@ AsyncFunction 和 Node REPL 共用同步 `registerHooks` 和以 symbol 为键的
 这些限制界定执行保证与保留的输出。
 
 - **递归导入处理覆盖显式声明的文件 ESM**——CommonJS、推断为 ESM 的文件、TypeScript、data URL 和其他原生加载格式保留各自的依赖加载器。静态导入原生模块时，在求值时捕获合成导出；动态原生导入保留原始命名空间。VM 加载的 ESM 实例与 Node 原生模块缓存独立，共享 Script 全局变量。
-- **Bun 兼容限制**——Bun 不提供 `module.registerHooks`，因此会拒绝 AsyncFunction 与 Node REPL 的 runner 导入处理，以及 `disableNodeApi` 配合 `replScoped: false`。`Bun.Transpiler` 会转换 Node `stripTypeScriptTypes` 拒绝的非可擦除 TypeScript 语法，`maxOldGenerationSizeMb` 在 Bun 下不生效。
+- **Bun 兼容限制**——Bun 不提供 `module.registerHooks`，因此会拒绝 AsyncFunction 与 Node REPL 的 runner 导入处理，以及 `disableNodeApi` 配合 `replScoped: false`。Bun 下的类型擦除保留源码位置并拒绝不可擦除的语法；装饰器会保留在擦除后的源码中，由运行时求值。用于擦除的 TypeScript 解析器在 `import source`、`import<number>()`、嵌套 type-only namespace 和前导 BOM 等少见声明上与 Node 行为不同，部分非法语法的诊断文字来自 TypeScript，但保留 Node 错误码。`maxOldGenerationSizeMb` 在 Bun 下不生效。
 - **约束继承所选后端的限制**——完整与部分强制能力分开报告；沙箱策略与受管进程约束是不同保证。
 - **堆上限不是进程树内存限制**——Node 下原生分配与后代进程内存不属于 V8 老生代上限；Bun 不限制堆大小。不提供进程树 CPU 计量器。
 - **清理继承子进程的可观测范围**——使用 fallback 的平台上，逃逸的后代可能仍在受管范围之外；参见子进程提供方声明的限制。

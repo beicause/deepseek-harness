@@ -32,6 +32,8 @@ import { registerHooksThreadStacks } from './hooks-thread-stack.ts'
 
 const roots: string[] = []
 const registrations: RuntimeInterception[] = []
+// Bun's CommonJS resolver ignores Module._resolveFilename options.conditions.
+const skipBunConditions = typeof Reflect.get(process.versions, 'bun') === 'string'
 
 afterEach(() => {
   for (const registration of registrations.splice(0).reverse()) registration.dispose()
@@ -1355,7 +1357,7 @@ describe('runtime resolution', { concurrent: false }, () => {
     expect(registration.packageDir('left-pad', parent)).toBe(join(realProfilesDir, 'node_modules', 'left-pad'))
   })
 
-  it('leaves conditional exports to Node', async () => {
+  it.skipIf(skipBunConditions)('leaves conditional exports to Node', async () => {
     const f = fixture('conditional-lib')
     conditionalPkg(f.installed, 'conditional-lib', 11, 12)
     const local = join(f.profile.dir, 'node_modules', 'conditional-lib')
@@ -1389,7 +1391,7 @@ describe('runtime resolution', { concurrent: false }, () => {
     expect(require.resolve('conditional-lib')).toBe(join(local, 'require.cjs'))
   })
 
-  it('passes explicit CommonJS conditions to the resolution target', async () => {
+  it.skipIf(skipBunConditions)('passes explicit CommonJS conditions to the resolution target', async () => {
     const f = fixture('conditional-lib')
     conditionalPkg(f.installed, 'conditional-lib', 11, 12)
     const registration = installRuntimeInterception(await resolutionOf(f))

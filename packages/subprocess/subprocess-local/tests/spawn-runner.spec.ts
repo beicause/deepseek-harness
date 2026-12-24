@@ -302,9 +302,11 @@ describe('runner launch inputs', () => {
     const original = Object.getOwnPropertyDescriptor(versions, 'bun')
     try {
       Object.defineProperty(versions, 'bun', { configurable: true, value: 'test' })
-      expect(runnerTargetDelimiter()).toEqual(['--', '--'])
+      expect(runnerTargetDelimiter([process.execPath, '/repo/bin.ts'])).toEqual(['--', '--'])
+      expect(runnerTargetDelimiter([process.execPath])).toEqual(['--'])
       Reflect.deleteProperty(versions, 'bun')
-      expect(runnerTargetDelimiter()).toEqual(['--'])
+      expect(runnerTargetDelimiter([process.execPath, '/repo/bin.ts'])).toEqual(['--'])
+      expect(runnerTargetDelimiter([process.execPath])).toEqual(['--'])
     } finally {
       if (original === undefined) Reflect.deleteProperty(versions, 'bun')
       else Object.defineProperty(versions, 'bun', original)

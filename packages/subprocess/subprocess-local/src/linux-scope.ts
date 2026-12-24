@@ -559,7 +559,7 @@ function scopeArgs(
     `--unit=${unitBase}`,
     '--',
     ...invocation,
-    ...runnerTargetDelimiter(),
+    ...runnerTargetDelimiter(invocation),
     ...argv,
   ]
 }

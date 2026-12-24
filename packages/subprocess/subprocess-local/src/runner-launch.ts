@@ -110,11 +110,16 @@ export function parseRunnerTargetArgv(argv: readonly string[]): string[] {
 
 /**
  * Build the private delimiter before target argv. Bun consumes one `--`
- * following the runner entry path, so it needs a duplicated delimiter.
+ * following a script entry argument, so a script invocation needs a duplicated
+ * delimiter; a compiled single-file executable takes target argv directly.
+ * @param invocation - runner command tuple placed before the delimiter.
  * @returns delimiter arguments placed between the runner entry and target argv.
  */
-export function runnerTargetDelimiter(): string[] {
+export function runnerTargetDelimiter(
+  invocation: RunnerInvocation = spawnRunnerInvocation(),
+): string[] {
   return typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string'
+    && invocation.length > 1
     ? ['--', '--']
     : ['--']
 }
