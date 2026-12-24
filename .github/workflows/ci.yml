@@ -2,6 +2,10 @@ name: CI
 
 on:
   pull_request:
+  # Non-master branch pushes run the same checks as pull requests; master pushes
+  # stay on ci-master.yml.
+  push:
+    branches-ignore: [master]
 permissions:
   contents: read
 
@@ -18,7 +22,7 @@ env:
   # TypeScript 7 compiler, and the cross-check job checks with TypeScript 6.
   DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 
-# Cancel a superseded pull-request run on a new push so a fresh head does not
+# Cancel a superseded run on a new push so a fresh head does not
 # queue a second full run behind a stale one (paid enterprise runners
 # would otherwise stack with no auto-cancellation).
 concurrency:
@@ -85,12 +89,12 @@ jobs:
   # serial-linux-selfhosted standby lane in ci-master.yml. Native Windows jobs
   # and their separate DSH_CI_FAILOVER_WINDOWS switch live in ci-windows.yml.
   node-24:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-8vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     name: node 24 / static
     env:
@@ -105,18 +109,18 @@ jobs:
         run: |
           echo "TMPDIR=${{ runner.temp }}" >> "$GITHUB_ENV"
 
-      # Fetch complete history so the archive gate can read the trusted PR base from a reused shallow checkout.
+      # Fetch complete history so the archive gate can read the change base from a reused shallow checkout.
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       # The pre-commit hook's whitespace check, repeated where it cannot be skipped. The three-dot range starts at the
-      # merge base, so base-branch commits merged into the pull request are not checked as its changes.
-      - name: Check whitespace in the pull request's changes
+      # merge base, so base-branch commits merged into the branch are not checked as its changes.
+      - name: Check whitespace in the change range
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: git diff --check "$BASE_SHA...$HEAD_SHA"
 
       # Redirect the Node compile cache (enabled by pnpm and TypeScript) off
@@ -156,16 +160,16 @@ jobs:
 
       - name: Run static gates
         env:
-          DSH_ARCHIVE_BASE_REF: ${{ github.event.pull_request.base.sha }}
+          DSH_ARCHIVE_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: pnpm run check:ci:static
 
   node-24-coverage:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-16vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     # Two instrumented file shards run on separate runners; the first also
     # runs the uninstrumented heavy suites. node-24-coverage-report merges the
@@ -295,12 +299,12 @@ jobs:
   # A failed shard skips this job, and the skipped result fails all-checks-passed.
   node-24-coverage-report:
     needs: node-24-coverage
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-8vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-8core' }}
     name: node 24 / coverage report
     steps:
@@ -373,12 +377,12 @@ jobs:
   # full rerun. The lane compiles package declarations because oxlint's
   # type-aware rules read them.
   node-24-lint:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-8vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     name: node 24 / lint
     env:
@@ -439,7 +443,6 @@ jobs:
   # an idle runner (SERIAL_BENCH_FILES in scripts/run-bench-suite.ts).
   node-24-bench:
     needs: node-24-build
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-4vcpu-ubuntu-2404'
           || 'ubuntu-24.04' }}
@@ -558,7 +561,7 @@ jobs:
   # this job stays out of all-checks-passed.
   node-24-bench-report:
     needs: node-24-bench
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() }}
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404'
           || 'ubuntu-latest' }}
@@ -603,12 +606,12 @@ jobs:
   # for the downstream consumer and web snapshot jobs, which restore it
   # instead of rebuilding.
   node-24-build:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-16vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     name: node 24 / build
     env:
@@ -714,12 +717,12 @@ jobs:
   # state of the build output.
   node-24-typecheck-cross-check:
     needs: node-24-build
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-8vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     name: node 24 / typecheck (other TypeScript major)
     env:
@@ -772,12 +775,12 @@ jobs:
 
   node-24-consumers:
     needs: node-24-build
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-16vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     name: node 24 / snapshots and artifacts
     env:
@@ -908,12 +911,12 @@ jobs:
 
   node-24-web-snapshot:
     needs: node-24-build
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_LINUX == 'blacksmith' && 'blacksmith-16vcpu-ubuntu-2404'
           || vars.DSH_CI_FAILOVER_LINUX == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
+          || vars.DSH_CI_FAILOVER_LINUX == 'hosted' && 'ubuntu-latest'
           || 'dsh-ubuntu-24-04-16core' }}
     strategy:
       fail-fast: false
@@ -1073,7 +1076,6 @@ jobs:
   node-compat:
     # Both supported versions run together and independently of the publisher
     # smokes; all-checks-passed still requires both jobs.
-    if: github.event_name == 'pull_request'
     # Under the selfhosted leg this job admits only repository-owned PR code
     # to the persistent shared VM; the blacksmith branch targets ephemeral
     # runners and carries none of those predicates.
@@ -1209,7 +1211,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || 'ubuntu-latest' }}
     needs: [publisher-isolated, node-24, node-24-coverage-report, node-24-lint, node-24-bench, node-24-build, node-24-typecheck-cross-check, node-24-consumers, node-24-web-snapshot, node-compat]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() }}
     steps:
       - name: Fail if any needed job did not succeed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')

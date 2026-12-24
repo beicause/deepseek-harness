@@ -1,6 +1,6 @@
 name: CI Windows
 
-# Native Windows pull-request lanes run in their own workflow so a slow Windows
+# Native Windows lanes run in their own workflow so a slow Windows
 # job does not keep the CI run in progress: GitHub re-runs failed jobs only
 # after every job of a run finishes, so each workflow can be re-run without
 # waiting for the others. Branch protection requires this workflow's
@@ -8,6 +8,8 @@ name: CI Windows
 # Python's "python checks passed".
 on:
   pull_request:
+  push:
+    branches-ignore: [master]
 permissions:
   contents: read
 
@@ -19,7 +21,7 @@ env:
   # Experimental TypeScript compiler switch (docs/development.md#typescript-project-layout).
   DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 
-# Cancel a superseded pull-request run on a new push, as in ci.yml.
+# Cancel a superseded run on a new push, as in ci.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -31,6 +33,7 @@ jobs:
           || vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "dsh-win-ci", "windows"]')
+          || vars.DSH_CI_FAILOVER_WINDOWS == 'hosted' && 'windows-latest'
           || 'dsh-windows-2025-16core' }}
     defaults:
       run:
@@ -66,12 +69,12 @@ jobs:
   # build/observational workspace.
   windows-build:
     # Runs beside the publisher smoke; windows checks passed requires both.
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_WINDOWS == 'blacksmith' && 'blacksmith-16vcpu-windows-2025'
           || vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "dsh-win-ci", "windows"]')
+          || vars.DSH_CI_FAILOVER_WINDOWS == 'hosted' && 'windows-latest'
           || 'dsh-windows-2025-16core' }}
     name: windows node 24 / build & observational
     timeout-minutes: 60
@@ -164,12 +167,12 @@ jobs:
           $message | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
   windows-coverage:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_WINDOWS == 'blacksmith' && 'blacksmith-16vcpu-windows-2025'
           || vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "dsh-win-ci", "windows"]')
+          || vars.DSH_CI_FAILOVER_WINDOWS == 'hosted' && 'windows-latest'
           || 'dsh-windows-2025-16core' }}
     # Two instrumented file shards run on separate runners; the first also
     # runs the uninstrumented heavy suites. windows-coverage-report merges the
@@ -258,12 +261,12 @@ jobs:
   # `windows checks passed`.
   windows-coverage-report:
     needs: windows-coverage
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_WINDOWS == 'blacksmith' && 'blacksmith-8vcpu-windows-2025'
           || vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "dsh-win-ci", "windows"]')
+          || vars.DSH_CI_FAILOVER_WINDOWS == 'hosted' && 'windows-latest'
           || 'dsh-windows-2025-8core' }}
     name: windows node 24 / coverage report
     timeout-minutes: 30
@@ -315,12 +318,12 @@ jobs:
           key: coverage-times-Windows-${{ runner.environment }}-${{ vars.DSH_CI_FAILOVER_WINDOWS || 'enterprise' }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   windows-native-tests:
-    if: github.event_name == 'pull_request'
     runs-on: >-
       ${{ vars.DSH_CI_FAILOVER_WINDOWS == 'blacksmith' && 'blacksmith-2vcpu-windows-2025'
           || vars.DSH_CI_FAILOVER_WINDOWS == 'selfhosted'
           && github.event.pull_request.user.login != 'dependabot[bot]'
           && fromJSON('["self-hosted", "dsh-win-ci", "windows"]')
+          || vars.DSH_CI_FAILOVER_WINDOWS == 'hosted' && 'windows-latest'
           || 'dsh-windows-2025-16core' }}
     name: windows node 24 / native tests
     timeout-minutes: 60
@@ -389,7 +392,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || 'ubuntu-latest' }}
     needs: [windows-publisher, windows-build, windows-coverage, windows-coverage-report, windows-native-tests]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() }}
     steps:
       - name: Fail if any needed job did not succeed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')

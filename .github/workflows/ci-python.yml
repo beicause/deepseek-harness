@@ -1,6 +1,6 @@
 name: CI Python
 
-# Python pull-request lanes run in their own workflow so a slow runtime build
+# Python lanes run in their own workflow so a slow runtime build
 # does not keep the CI run in progress: GitHub re-runs failed jobs only after
 # every job of a run finishes, so each workflow can be re-run without waiting
 # for the others. Branch protection requires this workflow's "python checks
@@ -8,6 +8,8 @@ name: CI Python
 # checks passed".
 on:
   pull_request:
+  push:
+    branches-ignore: [master]
 permissions:
   contents: read
 
@@ -19,14 +21,13 @@ env:
   # Experimental TypeScript compiler switch (docs/development.md#typescript-project-layout).
   DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 
-# Cancel a superseded pull-request run on a new push, as in ci.yml.
+# Cancel a superseded run on a new push, as in ci.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   python-sdk:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     name: python 3.10 / keyless SDK
     steps:
@@ -55,7 +56,6 @@ jobs:
   # pull requests; Linux ARM64 and both macOS architectures run in
   # ci-master.yml.
   python-runtime:
-    if: github.event_name == 'pull_request'
     needs: python-sdk
     name: python runtime / release-shaped matrix
     uses: ./.github/workflows/build-exe-for-python-sdk.yml
@@ -78,7 +78,7 @@ jobs:
           && fromJSON('["self-hosted", "linux", "x64", "vm-backup"]')
           || 'ubuntu-latest' }}
     needs: [python-sdk, python-runtime]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() }}
     steps:
       - name: Fail if any needed job did not succeed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')

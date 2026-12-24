@@ -87,7 +87,7 @@ describe('Node compatibility self-hosted routing', () => {
   })
 
   it('preserves the supported version jobs and their concurrency', () => {
-    expect(job.if).toBe("github.event_name == 'pull_request'")
+    expect(job).not.toHaveProperty('if')
     expect(job.strategy['fail-fast']).toBe(false)
     expect(job.strategy['max-parallel']).toBe(2)
     expect(job.strategy.matrix.include).toEqual([
