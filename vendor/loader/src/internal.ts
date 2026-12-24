@@ -1,5 +1,6 @@
 import { createRequire, type LoadHookContext } from 'node:module'
 import type { Dict } from '@deepseek-ai/cosmokit'
+import { bunRuntime, createBunModuleLoader } from './bun.ts'
 
 /** Node internal module format names handled by loader hooks. */
 export type ModuleFormat = 'builtin' | 'commonjs' | 'json' | 'module' | 'wasm'
@@ -126,10 +127,13 @@ export namespace ModuleLoader {
    * reversed parameters. Arity is not usable either — `resolveSync` reports 2
    * under both shapes. A loader owning neither API is left unclassified rather
    * than guessed, so consumers take their documented no-internals path.
+   * Under Bun, returns a v2-shaped shim backed by `Bun.resolveSync`.
    * @returns the classified loader, or `undefined` when none is reachable or its shape is unknown.
    */
   export function fromInternal(): ModuleLoader | undefined {
     if (_cachedLoader) return _cachedLoader
+    const bun = bunRuntime()
+    if (bun !== undefined) return _cachedLoader = createBunModuleLoader(bun)
     const [major] = process.versions.node.split('.').map(Number)
     if (major < 22) return
 

@@ -5,7 +5,9 @@ import { createRequire, isBuiltin } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads'
-import type { ModuleLoaderV1, ModuleLoaderV2, ResolveResult } from '@deepseek-ai/cordis-plugin-loader'
+import {
+  ModuleLoader, resolveBunSpecifier, type ModuleLoaderV1, type ModuleLoaderV2, type ResolveResult,
+} from '@deepseek-ai/cordis-plugin-loader'
 import { imports as resolvePackageImports, type Package as ResolvePackageManifest } from 'resolve.exports'
 import type { RuntimeResolutionEntry, RuntimeResolution } from '../profile.ts'
 
@@ -41,6 +43,118 @@ interface InternalModules {
   cjs: CommonJsModule
   cjsConditions: ReadonlySet<string>
   modern: boolean
+}
+
+interface BunPluginResolveArgs {
+  path: string
+  importer: string
+  kind: string
+}
+
+type BunPluginResult = { path: string } | undefined
+
+interface BunPluginBuilder {
+  onResolve(options: { filter: RegExp }, callback: (args: BunPluginResolveArgs) => BunPluginResult | Promise<BunPluginResult>): void
+}
+
+interface BunRuntime {
+  plugin(options: { name: string; setup(build: BunPluginBuilder): void }): unknown
+  resolveSync(specifier: string, parent: string, esm?: boolean): string
+}
+
+interface BunEsmLayer {
+  resolve(parentURL: string, specifier: string): ResolveResult | Promise<ResolveResult>
+}
+
+const BUN_ESM_CONDITIONS: readonly string[] = ['bun', 'node', 'import']
+const bunEsmLayers: BunEsmLayer[] = []
+let bunEsmPluginInstalled = false
+let bunEsmResolveDepth = 0
+
+/**
+ * Return the Bun global when running under Bun.
+ * @returns the Bun runtime, or undefined under Node.
+ */
+function bunRuntime(): BunRuntime | undefined {
+  if (typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string') return undefined
+  const runtime = (globalThis as { Bun?: BunRuntime }).Bun
+  if (runtime === undefined || typeof runtime.plugin !== 'function' || typeof runtime.resolveSync !== 'function') return undefined
+  return runtime
+}
+
+function bunInternalModules(bun: BunRuntime): InternalModules {
+  const esm = ModuleLoader.fromInternal()
+  if (esm === undefined) throw new Error('profile resolution: Bun module loader is unavailable')
+  const cjs = (createRequire(import.meta.url)('node:module') as { Module: CommonJsModule }).Module
+  return {
+    esm,
+    esmDefaultResolve(specifier, context) {
+      const parentURL = context.parentURL
+      if (parentURL === undefined) throw new Error('profile resolution: Bun default resolution requires a parent URL')
+      const conditions = context.conditions
+      const requireMode = conditions !== undefined
+        && conditions.includes('require')
+        && !conditions.includes('import')
+      return resolveBunSpecifier(bun, specifier, parentURL, !requireMode)
+    },
+    esmConditions: BUN_ESM_CONDITIONS,
+    cjs,
+    cjsConditions: new Set(['bun', 'node', 'require']),
+    modern: true,
+  }
+}
+
+function toBunPluginResult(result: ResolveResult): BunPluginResult {
+  if (result.format === 'builtin' || !result.url.startsWith('file:')) return undefined
+  return { path: fileURLToPath(result.url) }
+}
+
+function registerBunEsmLayer(bun: BunRuntime, layer: BunEsmLayer): () => void {
+  bunEsmLayers.push(layer)
+  if (!bunEsmPluginInstalled) {
+    bunEsmPluginInstalled = true
+    bun.plugin({
+      name: '@deepseek-ai/dsh-app-boot/profile-resolution',
+      setup(build) {
+        build.onResolve({ filter: /^[^./]/ }, (args) => {
+          if (bunEsmResolveDepth > 0) return undefined
+          if (args.kind !== 'dynamic-import' && args.kind !== 'import-statement') return undefined
+          if (args.path.includes(':') || args.importer === '') return undefined
+          let parentURL: string
+          try {
+            if (args.importer.startsWith('file:')) {
+              parentURL = args.importer
+            } else {
+              const importerPath = isAbsolute(args.importer) ? args.importer : resolve(args.importer)
+              parentURL = pathToFileURL(importerPath).href
+            }
+          } catch (_error) {
+            // Importers that cannot be normalized fall through to Bun's native resolver.
+            return undefined
+          }
+          const active = bunEsmLayers[bunEsmLayers.length - 1]
+          if (active === undefined) return undefined
+          bunEsmResolveDepth++
+          let result: ResolveResult | Promise<ResolveResult>
+          try {
+            result = active.resolve(parentURL, args.path)
+          } catch (error) {
+            bunEsmResolveDepth--
+            throw error
+          }
+          if (result instanceof Promise) {
+            return result.then(toBunPluginResult).finally(() => { bunEsmResolveDepth-- })
+          }
+          bunEsmResolveDepth--
+          return toBunPluginResult(result)
+        })
+      },
+    })
+  }
+  return () => {
+    const index = bunEsmLayers.lastIndexOf(layer)
+    if (index >= 0) bunEsmLayers.splice(index, 1)
+  }
 }
 
 type EsmResolve = (
@@ -858,7 +972,10 @@ function throwWithoutCjsAnchor(error: unknown, anchor: string): never {
 export function installRuntimeInterception(
   resolution: RuntimeResolution,
 ): RuntimeInterception {
-  const { esm, esmDefaultResolve, esmConditions, cjs, cjsConditions, modern } = internalModules()
+  const bun = bunRuntime()
+  const { esm, esmDefaultResolve, esmConditions, cjs, cjsConditions, modern } = bun === undefined
+    ? internalModules()
+    : bunInternalModules(bun)
   const router = new ResolutionRouter(resolution, directory => cjs._nodeModulePaths(directory))
   let delegatedEsm: { parent: string | undefined; request: string } | undefined
 
@@ -947,7 +1064,15 @@ export function installRuntimeInterception(
         : resolveRequest(request.specifier, parent, request.attributes ?? EMPTY_ATTRIBUTES) as ResolveResult
     )
     loader.resolveSync = wrapped
+    const unregisterBunLayer = bun === undefined
+      ? undefined
+      : registerBunEsmLayer(bun, {
+        resolve(parentURL, specifier) {
+          return wrapped(parentURL, { specifier, attributes: EMPTY_ATTRIBUTES })
+        },
+      })
     restoreEsm = () => {
+      unregisterBunLayer?.()
       /* v8 ignore else -- interceptions are disposed in reverse installation order */
       if (loader.resolveSync === wrapped) loader.resolveSync = original
     }
