@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { createBunModuleLoader, resolveBunSpecifier, type BunRuntime } from '@deepseek-ai/cordis-plugin-loader'
 
@@ -45,7 +45,7 @@ describe('Bun loader shim', () => {
       url: pathToFileURL(profileTarget).href,
       format: 'module',
     })
-    expect(calls).toEqual([{ specifier: '@deepseek-ai/dsh-foo', parent: '/profiles/demo/app.mjs', esm: true }])
+    expect(calls).toEqual([{ specifier: '@deepseek-ai/dsh-foo', parent: fileURLToPath(outside), esm: true }])
   })
 
   it('falls back to the importer when the workspace result leaves the source root or fails', () => {
@@ -70,14 +70,18 @@ describe('Bun loader shim', () => {
   it('uses a directory parent for relative specifiers and keeps the importer for bare specifiers', () => {
     const { runtime, calls } = fakeRuntime(() => join(repositoryRoot, 'packages/util/values/src/index.ts'))
     const importerTarget = pathToFileURL(join(repositoryRoot, 'packages/util/values/src/index.ts')).href
-    resolveBunSpecifier(runtime, './local.ts', 'file:///work/pkg/importer.ts')
-    expect(calls.at(-1)?.parent).toBe('/work/pkg')
-    expect(resolveBunSpecifier(runtime, './local.ts', 'file:///work/pkg/').url).toBe(importerTarget)
-    expect(calls.at(-1)?.parent).toBe('/work/pkg/')
-    resolveBunSpecifier(runtime, 'some-package', '/work/pkg/importer.ts')
-    expect(calls.at(-1)?.parent).toBe('/work/pkg/importer.ts')
-    resolveBunSpecifier(runtime, './local.ts', '/work/pkg/importer.ts')
-    expect(calls.at(-1)?.parent).toBe('/work/pkg')
+    const packageDir = join(tmpdir(), 'dsh-bun-loader-pkg')
+    const importerPath = join(packageDir, 'importer.ts')
+    const importerUrl = pathToFileURL(importerPath).href
+    const directoryUrl = new URL('./', importerUrl).href
+    resolveBunSpecifier(runtime, './local.ts', importerUrl)
+    expect(calls.at(-1)?.parent).toBe(packageDir)
+    expect(resolveBunSpecifier(runtime, './local.ts', directoryUrl).url).toBe(importerTarget)
+    expect(calls.at(-1)?.parent).toBe(fileURLToPath(directoryUrl))
+    resolveBunSpecifier(runtime, 'some-package', importerPath)
+    expect(calls.at(-1)?.parent).toBe(importerPath)
+    resolveBunSpecifier(runtime, './local.ts', importerPath)
+    expect(calls.at(-1)?.parent).toBe(packageDir)
   })
 
   it('reports builtin, URL, and extension formats without rewriting non-file specifiers', () => {
