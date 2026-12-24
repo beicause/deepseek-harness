@@ -39,6 +39,10 @@ import { incompatiblePlugin, ManagementFailure } from './failure.ts'
 import { PluginManagerError, readProfileState } from './error.ts'
 import { installPluginReference } from './plugin-reference.ts'
 import { approveBuilds, recordPendingBuilds } from './build-approval.ts'
+import {
+  clearBunApprovedPackages, isBunRuntime, profilePackageFiles, resolvePackageManager,
+  translatePackageManagerArgs, type PackageManagerBackend,
+} from './package-manager.ts'
 import { checkGitConnection, checkGithubConnection, type GithubConnectionFailure } from './github-connection.ts'
 import { chooseGitTransport, sshGitSpec } from './git-transport.ts'
 import { newerVersions, VERSION_FIELDS, VERSION_LIST_FIELDS, versionFacts } from './versions.ts'
@@ -55,9 +59,12 @@ export { classifyInstallFailure, type InstallFailureFacts } from './install-fail
 export { PluginManagerError, type PluginManagerErrorCode } from './error.ts'
 export { InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
 
-/** The pnpm executable, registries, and limits for diagnostics, lookups and connection checks. */
+/** The package manager executable, registries, and limits for diagnostics, lookups and connection checks. */
 export interface Config {
-  /** The pnpm executable name or path; resolved through `PATH` like the `dsh plugin` command. */
+  /**
+   * Package-manager executable name or path, resolved through `PATH`; defaults to `pnpm` on Node and Bun's own
+   * executable on Bun. A custom value selects that executable under either runtime.
+   */
   pnpmCommand?: string
   /** Maximum retained package-operation diagnostic bytes. */
   outputBytes?: number
@@ -71,11 +78,11 @@ export interface Config {
   gitTransportTimeoutMs?: number
   /** Maximum time one captured package run may print nothing before the manager terminates it, in milliseconds. */
   idleTimeoutMs?: number
-  /** The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's own configuration names. */
+  /** The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's or Bun's own configuration names. */
   registry?: string
   /**
    * Registries asked in turn, as http(s) URLs, while the one before is unreachable or holds no copy of the package.
-   * A registry outside this set and `registry` is asked alone, and so is the one pnpm's own configuration names
+   * A registry outside this set and `registry` is asked alone, and so is the one pnpm's or Bun's own configuration names
    * unless that is npm's own registry or one of these.
    */
   fallbackRegistries?: string[]
@@ -98,9 +105,6 @@ const DETAIL_FILE_PATH = '/api/plugin-manager/detail-file'
 
 /** An http(s) URL, as pnpm's `--registry` takes it. */
 const REGISTRY_URL = /^https?:\/\/\S+$/
-
-/** The profile files an installation writes and a failed or cancelled one restores. */
-const RESTORED_FILES = ['package.json', 'pnpm-lock.yaml'] as const
 
 /** The manifest fields an inspection reads for a registry spec. */
 const INSPECT_FIELDS = ['name', 'version', 'description', 'dsh'] as const
@@ -238,15 +242,25 @@ async function mapConcurrent<T, R>(
   return answers
 }
 
-/** The refusal `pnpm view --json` prints on stdout, `{ error: { code, message } }`, as one log line; empty for anything else. */
+/** The refusal `pnpm view --json` or `bun info --json` prints on stdout as one log line; empty for anything else. */
 function printedError(printed: string): string {
   let parsed: unknown
   try { parsed = JSON.parse(printed || 'null') }
   catch { return '' /* not JSON: nothing pnpm printed as a refusal */ }
-  const error = typeof parsed === 'object' && parsed !== null ? (parsed as { error?: unknown }).error : undefined
+  const record = typeof parsed === 'object' && parsed !== null ? parsed as { error?: unknown; version?: unknown } : undefined
+  const error = record?.error
+  if (typeof error === 'string') {
+    const version = record?.version
+    return typeof version === 'string' && version !== '' ? `${error} ${version}` : error
+  }
   if (typeof error !== 'object' || error === null) return ''
   const { code, message } = error as { code?: unknown; message?: unknown }
   return [code, message].filter((part): part is string => typeof part === 'string').join('  ')
+}
+
+/** Package-manager command name used in registry lookup diagnostics. */
+function registryViewLabel(backend: PackageManagerBackend): string {
+  return backend === 'bun' ? 'bun info' : 'pnpm view'
 }
 
 /** What applying the saved profile reports into a change result. */
@@ -361,6 +375,8 @@ export class PluginManager extends TypertRemoteService {
   private readonly gitTransportTimeoutMs: number
   private readonly idleTimeoutMs: number
   private readonly pnpmCommand: string
+  private readonly packageManagerOptions: { command?: string; args?: readonly string[]; env?: Readonly<Record<string, string>> }
+  private readonly packageManagerBackend: PackageManagerBackend
   private readonly versionListLimit: number
   private readonly versionLookupConcurrency: number
   private readonly configuredRegistries: Omit<PluginRegistries, 'resolved'>
@@ -390,6 +406,9 @@ export class PluginManager extends TypertRemoteService {
     this.gitTransportTimeoutMs = (config as Required<Config>).gitTransportTimeoutMs
     this.idleTimeoutMs = (config as Required<Config>).idleTimeoutMs
     this.pnpmCommand = (config as Required<Config>).pnpmCommand
+    this.packageManagerOptions = this.profile.packageManager
+      ?? (this.pnpmCommand === 'pnpm' && isBunRuntime() ? {} : { command: this.pnpmCommand })
+    this.packageManagerBackend = resolvePackageManager(this.packageManagerOptions).backend
     this.versionListLimit = (config as Required<Config>).versionListLimit
     this.versionLookupConcurrency = (config as Required<Config>).versionLookupConcurrency
     this.configuredRegistries = {
@@ -663,7 +682,7 @@ export class PluginManager extends TypertRemoteService {
     return {
       ...this.configuredRegistries, fallbackRegistries: [...this.configuredRegistries.fallbackRegistries],
       resolved: await readProfileRegistry(this.profile.dir, {
-        ...this.profile.packageManager ?? { command: this.pnpmCommand }, timeoutMs: this.inspectTimeoutMs,
+        ...this.packageManagerOptions, timeoutMs: this.inspectTimeoutMs,
       }),
     }
   }
@@ -717,7 +736,9 @@ export class PluginManager extends TypertRemoteService {
         if (asked.status === 'refused') return { status: 'refused', problem: asked.problem, reason: asked.reason, registries }
         // pnpm prints a range's highest match as one object; npm's array of every match is read by its last entry.
         const latest: unknown = Array.isArray(asked.answer) ? asked.answer.at(-1) : asked.answer
-        if (typeof latest !== 'object' || latest === null) return { status: 'refused', problem: 'unknown', reason: 'pnpm view answered no package', registries }
+        if (typeof latest !== 'object' || latest === null) {
+          return { status: 'refused', problem: 'unknown', reason: `${registryViewLabel(this.packageManagerBackend)} answered no package`, registries }
+        }
         const inspection = inspectionOf('registry', latest, asked.registry)
         const named = inspection.name === undefined ? { ...inspection, name: parsed.name } : inspection
         if (!named.bundle) return { status: 'refused', problem: 'not-a-bundle', reason: `${named.name} declares no dsh.bundle`, registries }
@@ -824,7 +845,7 @@ export class PluginManager extends TypertRemoteService {
         await withFileLock(join(this.profile.dir, 'package.json'), async () => {
           // A manager disposed while the update was checked writes nothing.
           this.abort.signal.throwIfAborted()
-          await approveBuilds(this.profile.dir, approved)
+          await approveBuilds(this.profile.dir, approved, this.packageManagerBackend)
         }, { waitMs: this.lockWaitMs })
       }
       catch (error) { return managementError(error) }
@@ -969,9 +990,10 @@ export class PluginManager extends TypertRemoteService {
     spec: string, fields: readonly string[], plan: readonly Registry[], parsed: ParsedInstallSpec, signal?: AbortSignal,
   ): Promise<RegistryAnswer> {
     const attempts: RegistryAttempt[] = []
+    const label = registryViewLabel(this.packageManagerBackend)
     for (const [index, registry] of plan.entries()) {
       const view = await viewProfilePackage(this.profile.dir, spec, {
-        ...this.profile.packageManager ?? { command: this.pnpmCommand },
+        ...this.packageManagerOptions,
         fields, timeoutMs: this.inspectTimeoutMs, ...signal === undefined ? {} : { signal }, registry,
       })
       const printed = view.stdout.replace(ANSI_SEQUENCE, '').trim()
@@ -979,7 +1001,7 @@ export class PluginManager extends TypertRemoteService {
         // pnpm prints a refusal as `{ error: { code, message } }` on stdout, with nothing on stderr.
         const log = [view.stderr.trim(), printedError(printed), view.cause === undefined ? '' : messageOf(view.cause)].filter(Boolean).join('\n')
         const kind = classifyInstallFailure({ log, timedOut: view.timedOut, ...view.cause === undefined ? {} : { cause: view.cause } })
-        const reason = view.timedOut ? `pnpm view timed out after ${String(this.inspectTimeoutMs)}ms` : log || printed || `pnpm view exited with ${String(view.exitCode)}`
+        const reason = view.timedOut ? `${label} timed out after ${String(this.inspectTimeoutMs)}ms` : log || printed || `${label} exited with ${String(view.exitCode)}`
         const problem = kind === 'not-found' || kind === 'no-matching-version' ? 'not-found' : kind === 'network' || kind === 'timeout' ? 'network' : 'unknown'
         attempts.push({ registry, problem, reason })
         if (index < plan.length - 1 && signal?.aborted !== true && attributeFailure(kind, log, parsed) === 'registry') continue
@@ -990,7 +1012,7 @@ export class PluginManager extends TypertRemoteService {
         attempts.push({ registry })
         return { status: 'answered', answer, registry, attempts }
       } catch (error) {
-        const reason = `unreadable pnpm view output: ${messageOf(error)}`
+        const reason = `unreadable ${label} output: ${messageOf(error)}`
         attempts.push({ registry, problem: 'unknown', reason })
         return { status: 'refused', problem: 'unknown', reason, attempts }
       }
@@ -1063,7 +1085,8 @@ export class PluginManager extends TypertRemoteService {
         throw new ManagementFailure('already-installed')
       }
       if (options?.approvedBuilds !== undefined) {
-        await approveBuilds(this.profile.dir, options.approvedBuilds)
+        await approveBuilds(this.profile.dir, options.approvedBuilds, this.packageManagerBackend)
+        if (this.packageManagerBackend === 'bun') await clearBunApprovedPackages(this.profile.dir, options.approvedBuilds)
         result.approvedBuilds = options.approvedBuilds
       }
       const files = await this.readRestoredFiles()
@@ -1295,11 +1318,11 @@ export class PluginManager extends TypertRemoteService {
     args: readonly string[], signal?: AbortSignal, requestId?: PluginInstallRequestId, expected?: InstallBundleOptions['expected'],
   ): Promise<PackageResult> {
     const jobId = randomUUID()
-    const argv = ['pnpm', ...args]
+    const argv = [this.packageManagerBackend === 'bun' ? 'bun' : 'pnpm', ...translatePackageManagerArgs(this.packageManagerBackend, args)]
     const cwd = this.profile.dir
     const identity = requestId === undefined ? {} : { requestId }
     const task = runProfilePnpm({ ...this.profile, profile: this.profile.name }, args, {
-      execution: 'service', ...this.profile.packageManager ?? { command: this.pnpmCommand },
+      execution: 'service', ...this.packageManagerOptions,
       signal: signal === undefined ? this.abort.signal : AbortSignal.any([this.abort.signal, signal]),
       outputBytes: this.outputBytes, activateNewBundles: false, idleTimeoutMs: this.idleTimeoutMs,
       lookupTimeoutMs: this.inspectTimeoutMs, ...expected === undefined ? {} : { expected },
@@ -1330,7 +1353,7 @@ export class PluginManager extends TypertRemoteService {
   /** The profile files an installation may rewrite, as they are now; absent files read as undefined. */
   private async readRestoredFiles(): Promise<Map<string, string | undefined>> {
     const files = new Map<string, string | undefined>()
-    for (const name of RESTORED_FILES) {
+    for (const name of profilePackageFiles(this.packageManagerBackend)) {
       const path = join(this.profile.dir, name)
       files.set(path, existsSync(path) ? await readFile(path, 'utf8') : undefined)
     }

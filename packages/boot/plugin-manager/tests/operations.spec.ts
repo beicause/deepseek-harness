@@ -1111,3 +1111,77 @@ it('uses application-owned executable arguments and environment for package oper
     [...runtime.args, 'view', 'example', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown }))
 })
+
+it('uses Bun info for registry lookups under a Bun runtime unless an explicit command is configured', async () => {
+  const { dir } = fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    const answer = { exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false }
+    command.run.mockResolvedValueOnce(answer as never)
+    expect(await viewProfilePackage(dir, 'x@^1', { fields: VIEW_FIELDS, timeoutMs: 5 })).toMatchObject({ exitCode: 0 })
+    expect(command.run).toHaveBeenLastCalledWith(process.execPath,
+      ['info', 'x@^1', ...VIEW_FIELDS, '--json'],
+      expect.objectContaining({ cwd: dir, timeout: 5 }))
+    command.run.mockResolvedValueOnce(answer as never)
+    await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: 'https://registry.npmmirror.com/' })
+    expect((command.run.mock.lastCall as unknown[])[1])
+      .toEqual(['info', 'x', ...VIEW_FIELDS, '--json', '--registry=https://registry.npmmirror.com/'])
+    command.run.mockResolvedValueOnce(answer as never)
+    await viewProfilePackage(dir, 'x', {
+      command: '/app/electron', args: ['/app/pnpm.mjs'], fields: VIEW_FIELDS, timeoutMs: 5,
+    })
+    expect((command.run.mock.lastCall as unknown[])[0]).toBe('/app/electron')
+    expect((command.run.mock.lastCall as unknown[])[1])
+      .toEqual(['/app/pnpm.mjs', 'view', 'x', ...VIEW_FIELDS, '--json', '--config.fetch-retries=0'])
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})
+
+it('reads the Bun registry from configuration without spawning a package manager', async () => {
+  const { dir } = fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    expect(await readProfileRegistry(dir, {
+      timeoutMs: 5, env: { BUN_CONFIG_REGISTRY: 'https://bun.example/' },
+    })).toBe('https://bun.example/')
+    expect(command.run).not.toHaveBeenCalled()
+    command.run.mockResolvedValueOnce({ exitCode: 0, stdout: 'https://explicit.example/\n', stderr: '' } as never)
+    expect(await readProfileRegistry(dir, {
+      command: '/app/pnpm', timeoutMs: 5, env: { BUN_CONFIG_REGISTRY: 'https://bun.example/' },
+    })).toBe('https://explicit.example/')
+    expect(command.run).toHaveBeenLastCalledWith('/app/pnpm', ['config', 'get', 'registry'], expect.objectContaining({ cwd: dir }))
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})
+
+it('turns a Bun blocked-postinstall run into a failed run with pending build names', async () => {
+  const { context } = fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+  Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+  try {
+    command.run.mockImplementationOnce(() => result(0, 'Blocked 1 postinstall. Run bun pm untrusted for details.\n'))
+    command.run.mockImplementationOnce(() => result(0, './node_modules/@scope/native @1.0.0\n » [postinstall]: echo hi\n'))
+    const blocked = await runProfilePnpm(context, ['add', './local', '--save-exact'], {
+      execution: 'service', outputBytes: 4096, activateNewBundles: false,
+    })
+    expect(blocked.exitCode).toBe(1)
+    expect(blocked.output).toContain('Blocked 1 postinstall. Run bun pm untrusted for details.')
+    expect(blocked.output).toContain('Ignored build scripts: @scope/native')
+    expect(command.run.mock.calls[0]?.[0]).toBe(process.execPath)
+    const addArgs = command.run.mock.calls[0]?.[1] as string[]
+    expect(addArgs.slice(0, 2)).toEqual(['add', resolve(context.cwd, 'local')])
+    expect(addArgs).toContain('--exact')
+    expect(command.run.mock.calls[1]?.[0]).toBe(process.execPath)
+    expect(command.run.mock.calls[1]?.[1]).toEqual(['pm', 'untrusted'])
+    expect(command.run.mock.calls[1]?.[2]).toMatchObject({ stdin: 'ignore', reject: false })
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+    else Object.defineProperty(process.versions, 'bun', descriptor)
+  }
+})

@@ -30,7 +30,9 @@ Manage the current profile's plugins without editing configuration by hand. Enab
 
 Base-backed profiles provide the manager. In Web, the sidebar's **Plugins** page ([ui-plugin-manager](../../client/ui-plugin-manager/README.md)) manages the profile's bundles and their uniquely addressable rows. Agent-preset rows remain read-only. The `plugin_manager` tool exposes the same operations and is enabled in the Standard, PTC, and Creator presets. Other Web presets keep it disabled by default. The full SDK profile enables it at profile scope in native/PTC mode; without HMR, saved changes return `restart-required` with `no-hmr` and apply after the runtime restarts. Every tool action requires `danger-full-access` or approval for that call. Under lower sandbox modes, `ask` requests approval; `never`, rejection, cancellation, or an unavailable approval channel prevents execution. An approval leaves the session permission mode unchanged. Profile changes persist across sessions, and installed Host code executes in-process outside the workspace sandbox. Dependency build-script approval remains separate.
 
-For a deployment without agent presets other than the full SDK profile, enable the tool in the profile patch. Package installation/removal requires pnpm on `PATH` or an explicit `pnpmCommand`; a launcher-provided package manager takes precedence. Preset-backed sessions use their preset’s `tool-plugin-manager` entry.
+For a deployment without agent presets other than the full SDK profile, enable the tool in the profile patch. Node requires pnpm on `PATH` or an explicit `pnpmCommand`; Bun uses its own executable by default, and a launcher-provided package manager takes precedence. Preset-backed sessions use their preset’s `tool-plugin-manager` entry.
+
+Under Bun (`process.versions.bun`), package operations use the Bun executable unless the launcher supplies a command or `pnpmCommand` names another executable. The profile lockfile is `bun.lock`; without an explicit `registry` the manager reads `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY`, `npm_config_registry`, `bunfig.toml`, `.npmrc`, then the npm registry. Blocked lifecycle scripts are approved through `trustedDependencies`; approving deletes installed copies of those packages before retrying so Bun runs their scripts. The pnpm command and file descriptions below apply to Node unless stated otherwise.
 
 ```yaml
 - id: tool-plugin-manager
@@ -88,13 +90,13 @@ The CLI exposes `dsh plugin --profile <profile> version-exemptions`, `allow-vers
 
 | Field | Default | Meaning |
 |---|---|---|
-| `pnpmCommand` | `pnpm` | The pnpm executable name or path, resolved through `PATH` like the `dsh plugin` command. |
+| `pnpmCommand` | `pnpm` | The package-manager executable name or path, resolved through `PATH` like the `dsh plugin` command; under Bun, the default value uses the Bun executable, while another value selects that executable. |
 | `inspectTimeoutMs` | `20000` | Bound on one registry lookup an inspection runs, in milliseconds. |
 | `githubConnectionTimeoutMs` | `5000` | Deadline for the GitHub repository check before installation, in milliseconds. |
 | `gitTransportTimeoutMs` | `5000` | Deadline for each HTTP(S) and SSH access probe of a self-hosted Git repository before installation, in milliseconds. |
-| `registry` | pnpm's own | The registry lookups and installations ask first, as an http(s) URL; absent, the one pnpm's own configuration names. |
-| `fallbackRegistries` | `['https://registry.npmmirror.com/']` | Registries asked in turn, as http(s) URLs, while the one before is unreachable or holds no copy of the package; pnpm's own registry joins the order only while it names npm's own registry or one of these. |
-| `outputBytes` | `16384` | Maximum pnpm diagnostic bytes returned per operation; the full output remains in the returned log path. |
+| `registry` | configured registry | The registry lookups and installations ask first, as an http(s) URL; absent, Node uses pnpm's configured registry and Bun follows its own configuration precedence. |
+| `fallbackRegistries` | `['https://registry.npmmirror.com/']` | Registries asked in turn, as http(s) URLs, while the one before is unreachable or holds no copy of the package; the configured registry joins the order only while it names npm's own registry or one of these. |
+| `outputBytes` | `16384` | Maximum package-manager diagnostic bytes returned per operation; the full output remains in the returned log path. |
 | `lockWaitMs` | `120000` | Maximum time in milliseconds to acquire the profile write lock. |
 | `versionListLimit` | `20` | How many of the newest versions above the installed one a version listing reads and returns. |
 | `versionLookupConcurrency` | `4` | How many single-version registry lookups a version listing runs at once. |
@@ -182,6 +184,8 @@ The context appends to the transcript; later steps keep the cached prefix.
 <a id="known-limitations-and-deferred-work"></a>
 
 - Web approves the entire displayed pending group; it has no per-package selection.
+- Under Bun, approving pending build scripts deletes installed copies of the approved packages before retrying so their lifecycle scripts run; files belonging to other packages stay untouched.
+- Under Bun, the profile lockfile is `bun.lock`; pnpm's lockfile tarball-URL verification does not apply.
 - An approved git key stays in `pnpm-workspace.yaml` after the plugin moves to a newer commit; nothing removes stale approvals.
 - pnpm verifies every lockfile tarball URL against its default registry when a command changes the lockfile. After a package was installed from another registry, installing a different package with the default registry, or removing that package after a restart, can fail with `ERR_PNPM_TARBALL_URL_MISMATCH`.
 - A registry update saves the target as an exact version, and a reinstallation after a failed update saves the previous version exactly, even when the profile had saved a range. With HMR the reinstalled bundle joins the end of the selection, which can change which bundle's configuration takes precedence.

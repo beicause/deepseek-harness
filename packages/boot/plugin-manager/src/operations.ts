@@ -14,6 +14,10 @@ import {
 import { PROFILE_TEMPLATES, DEFAULT_PROFILE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { parseInstallSpec } from './install-spec.ts'
+import {
+  hasBlockedBunPostinstalls, profilePackageFiles, readBunProfileRegistry, resolvePackageManager,
+  translatePackageManagerArgs, untrustedPackageNames,
+} from './package-manager.ts'
 import { awaitTreeGone, leadsOwnGroup, treeAlive, type RunTree } from './run-tree.ts'
 import { incompatiblePlugin } from './failure.ts'
 import type { IncompatiblePlugin, PackageResult, Registry } from './types.ts'
@@ -189,10 +193,11 @@ async function namedSpecManifest(
     return existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8')) as object : undefined
   }
   if (parsed.kind !== 'registry') return undefined
-  const viewed = await execa(options.command ?? 'pnpm', [
-    ...options.args ?? [], 'view', parsed.spec, 'name', 'version', 'engines', 'peerDependencies', '--json',
+  const invocation = resolvePackageManager(options)
+  const viewed = await execa(invocation.command, translatePackageManagerArgs(invocation.backend, [
+    ...invocation.args, 'view', parsed.spec, 'name', 'version', 'engines', 'peerDependencies', '--json',
     ...flags, '--config.fetch-retries=0',
-  ], {
+  ]), {
     cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
     ...options.signal === undefined ? {} : { cancelSignal: options.signal },
     timeout: options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS,
@@ -306,6 +311,10 @@ export async function runProfilePnpm(
   context: PackageOperationContext, args: readonly string[], options: PackageOperationOptions,
 ): Promise<PackageResult> {
   const dir = context.dir ?? resolveProfileDir(context.profile, context.home)
+  const invocation = resolvePackageManager(options)
+  const backend = invocation.backend
+  const label = backend === 'bun' ? 'bun' : 'pnpm'
+  const [manifestFile, lockfile] = profilePackageFiles(backend)
   // Before any profile file is read: a recorded run that is still active may be rewriting them.
   const active = await activeRecordedRun(dir)
   const logRoot = join(dir, '.plugin-manager', 'logs')
@@ -321,7 +330,7 @@ export async function runProfilePnpm(
     return { exitCode: 1, output: bytes.subarray(Math.max(0, bytes.length - options.outputBytes)).toString('utf8'), truncated: bytes.length > options.outputBytes, logPath }
   }
   const before = readProfileManifest('dsh', dir)
-  const savedFiles = ['package.json', 'pnpm-lock.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }))
+  const savedFiles = [manifestFile, lockfile].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }))
   const beforeDependencies = directDependencies(before)
   const installedBefore = new Map(Object.keys(beforeDependencies).map(name => [name, optionalFile(join(dir, 'node_modules', name, 'package.json'))]))
   let output = Buffer.alloc(0)
@@ -383,7 +392,9 @@ export async function runProfilePnpm(
   // run is killed: a lifecycle script outlives the pnpm process that started it.
   // The CLI keeps the caller's process group, so an interrupt still reaches it.
   const grouped = leadsOwnGroup(options.execution)
-  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
+  const child = execa(invocation.command, translatePackageManagerArgs(backend, [
+    ...invocation.args, ...args.map(arg => anchorPathSpec(arg, context.cwd)),
+  ]), {
     cwd: dir, env: environment, extendEnv: false, reject: false,
     stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
     stderr: options.execution === 'cli' ? 'inherit' : 'pipe',
@@ -466,7 +477,7 @@ export async function runProfilePnpm(
       cut = true
       child.stdout?.destroy()
       child.stderr?.destroy()
-      const notice = 'dsh: pnpm output was cut short after its process exited\n'
+      const notice = `dsh: ${label} output was cut short after its process exited\n`
       await log.write(notice)
       // A failure from before the cut is the run's own and replaces the notice a
       // caller would otherwise read; a rejection the cut itself causes is its end.
@@ -479,18 +490,40 @@ export async function runProfilePnpm(
     const result = completion.value
     exitCode = result.exitCode ?? (result.code === 'ENOENT' ? 127 : 1)
     if (control.stalled) {
-      const notice = `dsh: pnpm printed nothing for ${String(options.idleTimeoutMs)}ms and was terminated\n`
+      const notice = `dsh: ${label} printed nothing for ${String(options.idleTimeoutMs)}ms and was terminated\n`
       await log.write(notice)
       options.onOutput?.(notice, 'stderr')
       append(Buffer.from(notice))
     }
     if (result.failed && output.length === 0) {
-      const diagnostic = result.shortMessage ?? 'pnpm failed'
+      const diagnostic = result.shortMessage ?? `${label} failed`
       await log.write(diagnostic)
       // The run printed nothing, so this diagnostic is the whole of its captured output; stream it as such.
       options.onOutput?.(diagnostic, 'stderr')
       truncated = Buffer.byteLength(diagnostic) > options.outputBytes
       output = Buffer.from(diagnostic).subarray(0, options.outputBytes)
+    }
+    if (exitCode === 0 && !control.stalled && backend === 'bun' && hasBlockedBunPostinstalls(output.toString('utf8'))) {
+      exitCode = 1
+      const queryCommand = translatePackageManagerArgs(backend, [...invocation.args, 'pm', 'untrusted'])
+      let queryOutput = ''
+      try {
+        const untrusted = await execa(invocation.command, queryCommand, {
+          cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
+          timeout: options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS,
+        })
+        queryOutput = [untrusted.stdout.trim(), untrusted.stderr.trim()].filter(Boolean).join('\n')
+      } catch (_error) {
+        // The untrusted query is diagnostic only; the blocked run already failed.
+        queryOutput = ''
+      }
+      const names = untrustedPackageNames(queryOutput)
+      const approval = names.length === 0 ? 'Blocked postinstall build scripts' : `Ignored build scripts: ${names.join(', ')}`
+      const details = queryOutput === '' ? '' : `${queryOutput}\n`
+      const notice = `\n${details}${approval}\n`
+      await log.write(notice)
+      options.onOutput?.(notice, 'stderr')
+      append(Buffer.from(notice))
     }
     // A terminated run's exit status says nothing about what it wrote, so it never reconciles the selection.
     if (exitCode === 0 && !control.stalled) {
@@ -547,9 +580,13 @@ export async function runProfilePnpm(
         // that worked before this run keeps loading. A profile that had no lockfile is reinstalled
         // from its restored manifest without creating one, which removes what this run added.
         await restore()
-        const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined)
-        const repair = ['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false']
-        const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
+        const hadLockfile = savedFiles.some(file => file.path.endsWith(lockfile) && file.text !== undefined)
+        let repairFlag: string
+        if (hadLockfile) repairFlag = '--frozen-lockfile'
+        else if (backend === 'bun') repairFlag = '--no-save'
+        else repairFlag = '--config.lockfile=false'
+        const repair = ['install', repairFlag]
+        const repairing = execa(invocation.command, translatePackageManagerArgs(backend, [...invocation.args, ...repair]), {
           cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
           ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },
         })
@@ -557,8 +594,8 @@ export async function runProfilePnpm(
         const repaired = await repairing
         exitCode = 1
         const restoration = repaired.exitCode === 0
-          ? 'restored package.json, pnpm-lock.yaml, and node_modules'
-          : "restored package.json and pnpm-lock.yaml, but node_modules could not be reinstalled; run 'dsh plugin install'"
+          ? `restored package.json, ${lockfile}, and node_modules`
+          : `restored package.json and ${lockfile}, but node_modules could not be reinstalled; run 'dsh plugin install'`
         const diagnostic = `\ndsh: installation rejected: ${warnings.join('\n')}\ndsh: ${restoration}.\n`
         await log.write(diagnostic)
         options.onOutput?.(diagnostic, 'stderr')
@@ -649,8 +686,11 @@ export interface PackageViewOptions {
 export async function readProfileRegistry(
   dir: string, options: { command?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; timeoutMs: number },
 ): Promise<string | null> {
-  const result = await execa(options.command ?? 'pnpm', [...options.args ?? [], 'config', 'get', 'registry'], {
-    cwd: dir, env: { ...scrubbedParentEnv(), ...options.env }, extendEnv: false, reject: false, stdin: 'ignore', timeout: options.timeoutMs,
+  const invocation = resolvePackageManager(options)
+  const environment = { ...scrubbedParentEnv(), ...options.env }
+  if (invocation.backend === 'bun') return readBunProfileRegistry(dir, environment)
+  const result = await execa(invocation.command, [...invocation.args, 'config', 'get', 'registry'], {
+    cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore', timeout: options.timeoutMs,
   })
   // The registry is the last line: pnpm may print a notice before it.
   const answer = result.exitCode === 0 ? result.stdout.trim().replace(/^[\s\S]*\n/, '').trim() : ''
@@ -678,10 +718,11 @@ export function registryArguments(registry: Registry): string[] {
  * @returns pnpm's exit, output, and how the lookup ended.
  */
 export async function viewProfilePackage(dir: string, spec: string, options: PackageViewOptions): Promise<PackageViewResult> {
-  const result = await execa(options.command ?? 'pnpm', [
-    ...options.args ?? [], 'view', spec, ...options.fields, '--json',
+  const invocation = resolvePackageManager(options)
+  const result = await execa(invocation.command, translatePackageManagerArgs(invocation.backend, [
+    ...invocation.args, 'view', spec, ...options.fields, '--json',
     ...registryArguments(options.registry ?? null), '--config.fetch-retries=0',
-  ], {
+  ]), {
     cwd: dir, env: { ...scrubbedParentEnv(), ...options.env }, extendEnv: false, reject: false, stdin: 'ignore',
     timeout: options.timeoutMs, ...options.signal === undefined ? {} : { cancelSignal: options.signal },
   })

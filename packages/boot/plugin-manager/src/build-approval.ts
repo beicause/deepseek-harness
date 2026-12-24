@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAlias, isMap, isNode, isScalar, parseDocument, visit } from 'yaml'
 import { ManagementFailure } from './failure.ts'
+import type { PackageManagerBackend } from './package-manager.ts'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 
 /** Value pnpm leaves for a build script that still needs a decision. */
@@ -82,15 +83,41 @@ export function blockedBuildNames(output: string): string[] {
     .map(name => name.trim()).filter(name => name !== '' && !/[*?]/.test(name) && !carriesCredential(name))
 }
 
+/** Prepare the profile manifest with approved package names in Bun's trustedDependencies list. */
+async function trustedDependenciesManifest(dir: string, names: readonly string[]): Promise<string | undefined> {
+  const path = join(dir, 'package.json')
+  const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('profile package.json must be a JSON object')
+  const manifest = parsed as Record<string, unknown>
+  const existing = manifest.trustedDependencies
+  const trusted: string[] = []
+  if (existing !== undefined) {
+    if (!Array.isArray(existing)) throw new Error('trustedDependencies must be a list of package names')
+    for (const item of existing) {
+      if (typeof item !== 'string') throw new Error('trustedDependencies must be a list of package names')
+      trusted.push(item)
+    }
+  }
+  const merged = [...trusted]
+  for (const name of names) if (!merged.includes(name)) merged.push(name)
+  if (merged.length === trusted.length) return undefined
+  manifest.trustedDependencies = merged
+  return `${JSON.stringify(manifest, undefined, 2)}\n`
+}
+
 /** Persist approval without running scripts; the caller holds the profile manifest lock.
  * @param dir Current profile directory.
  * @param names Explicit package names from the pending build list.
- * @throws If a name is no longer pending or allowBuilds contains YAML anchors or aliases; no approvals are written.
+ * @param backend Package manager whose trusted-build store receives the approvals.
+ * @throws If a name is no longer pending, allowBuilds contains YAML anchors or aliases, or Bun's manifest
+ *   trustedDependencies is not a list; no approvals are written.
  */
-export async function approveBuilds(dir: string, names: readonly string[]): Promise<void> {
+export async function approveBuilds(dir: string, names: readonly string[], backend: PackageManagerBackend = 'pnpm'): Promise<void> {
+  const trustedManifest = backend === 'bun' && names.length > 0 ? await trustedDependenciesManifest(dir, names) : undefined
   const { document, pending } = await readPolicy(dir)
   if (names.some(name => !pending.includes(name))) throw new ManagementFailure('stale-approval')
   if (names.length === 0) return
   for (const name of names) document.setIn(['allowBuilds', name], true)
   await writeFileAtomic(join(dir, 'pnpm-workspace.yaml'), String(document), { mode: 0o600 })
+  if (trustedManifest !== undefined) await writeFileAtomic(join(dir, 'package.json'), trustedManifest, { mode: 0o600 })
 }

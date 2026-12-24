@@ -30,7 +30,9 @@ kind: "package-reference"
 
 基于 base 的 profile 提供管理服务。在 Web 中，侧边栏的**插件**页（[ui-plugin-manager](../../client/ui-plugin-manager/README.zh.md)）管理 profile 的组合包及其能唯一定位的行。Agent 预设条目保持只读。`plugin_manager` 工具提供相同操作，在标准、PTC 和 Creator 预设中启用。其他 Web 预设仍默认禁用。完整 SDK profile 在 profile 作用域为 native/PTC 模式启用此工具；没有 HMR 时，保存的变更返回 `restart-required` 和 `no-hmr`，在运行时重启后应用。每个工具操作都要求 `danger-full-access` 或本次调用的批准。在较低沙箱模式下，`ask` 会请求审批；`never`、拒绝、取消或审批渠道不可用时均不执行。批准不改变会话的权限模式。profile 变更跨会话持久化，已安装的 Host 代码在宿主进程内运行，不受工作区沙箱限制。依赖构建脚本仍需单独批准。
 
-除完整 SDK profile 外，未使用 Agent 预设的部署在 profile patch 中启用工具；安装/移除包要求 PATH 中有 pnpm，或显式配置 `pnpmCommand`，启动器提供的包管理器优先；使用预设的会话由其预设中的 `tool-plugin-manager` 条目控制。
+除完整 SDK profile 外，未使用 Agent 预设的部署在 profile patch 中启用工具；Node 要求 PATH 中有 pnpm，或显式配置 `pnpmCommand`；Bun 默认使用自身可执行文件，启动器提供的包管理器优先；使用预设的会话由其预设中的 `tool-plugin-manager` 条目控制。
+
+在 Bun（`process.versions.bun`）下，包操作默认使用 Bun 可执行文件，启动器提供的命令或指定其他可执行文件的 `pnpmCommand` 除外。profile 锁文件为 `bun.lock`；未显式配置 `registry` 时，管理器依次读取 `BUN_CONFIG_REGISTRY`、`NPM_CONFIG_REGISTRY`、`npm_config_registry`、`bunfig.toml`、`.npmrc`，最后使用 npm 注册表。被拦截的生命周期脚本通过 `trustedDependencies` 批准；批准后会在重试前删除这些包的已安装副本，以便 Bun 运行其脚本。下文关于 pnpm 命令与文件的描述适用于 Node，另有说明的除外。
 
 ```yaml
 - id: tool-plugin-manager
@@ -88,13 +90,13 @@ CLI 提供 `dsh plugin --profile <profile> version-exemptions`、`allow-version 
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `pnpmCommand` | `pnpm` | pnpm 可执行文件名或路径，与 `dsh plugin` 命令一样通过 `PATH` 解析。 |
+| `pnpmCommand` | `pnpm` | 包管理器可执行文件名或路径，与 `dsh plugin` 命令一样通过 `PATH` 解析；在 Bun 下默认值使用 Bun 可执行文件，其他值选择指定的可执行文件。 |
 | `inspectTimeoutMs` | `20000` | 单次检查所做注册表查询的上限，单位毫秒。 |
 | `githubConnectionTimeoutMs` | `5000` | 安装前 GitHub 仓库连接检查的时限，单位毫秒。 |
 | `gitTransportTimeoutMs` | `5000` | 安装前对自托管 Git 仓库每次 HTTP(S) 与 SSH 访问探测的时限，单位毫秒。 |
-| `registry` | pnpm 自身配置 | 查询与安装首先询问的注册表，http(s) URL；缺省为 pnpm 自身配置指定的那个。 |
-| `fallbackRegistries` | `['https://registry.npmmirror.com/']` | 前一个注册表不可达或没有该包副本时依次询问的注册表，http(s) URL；pnpm 自身的注册表只在它指向 npm 官方源或这里的某一个时才进入顺序。 |
-| `outputBytes` | `16384` | 每次操作返回的 pnpm 诊断字节上限；完整输出保留在返回的日志路径中。 |
+| `registry` | 已配置的注册表 | 查询与安装首先询问的注册表，http(s) URL；缺省时 Node 使用 pnpm 自身配置指定的注册表，Bun 按上文的优先级读取。 |
+| `fallbackRegistries` | `['https://registry.npmmirror.com/']` | 前一个注册表不可达或没有该包副本时依次询问的注册表，http(s) URL；已配置的注册表只在它指向 npm 官方源或这里的某一个时才进入顺序。 |
+| `outputBytes` | `16384` | 每次操作返回的包管理器诊断字节上限；完整输出保留在返回的日志路径中。 |
 | `lockWaitMs` | `120000` | 获取 profile 写锁的最长等待毫秒数。 |
 | `versionListLimit` | `20` | 版本列表读取并返回的、比已安装版本新的最新版本个数。 |
 | `versionLookupConcurrency` | `4` | 版本列表同时运行的单版本注册表查询个数。 |
@@ -182,6 +184,8 @@ service 运行若在 `idleTimeoutMs` 内没有任何捕获输出即被终止，�
 <a id="known-limitations-and-deferred-work"></a>
 
 - Web 一次批准显示出来的整组待决定包，没有逐包选择。
+- 在 Bun 下，批准待决定的构建脚本会在重试前删除已批准包的已安装副本，使 Bun 运行其生命周期脚本；其他包的文件不受影响。
+- 在 Bun 下，profile 锁文件为 `bun.lock`；pnpm 的锁文件 tarball URL 校验不适用。
 - 插件移到更新的提交后，已批准的 git 键仍留在 `pnpm-workspace.yaml` 中；没有任何机制移除过期的批准。
 - 命令改动锁文件时，pnpm 按默认注册表校验锁文件中的每个 tarball URL。某个包从其他注册表安装后，使用默认注册表安装另一个包，或在重启后删除该包，可能以 `ERR_PNPM_TARBALL_URL_MISMATCH` 失败。
 - 注册表更新把目标保存为确切版本，失败后的重新安装也把原版本保存为确切版本，即使 profile 原先保存的是范围。有 HMR 时，重新安装的组合包排到选中列表末尾，这可能改变哪个组合包的配置优先。
