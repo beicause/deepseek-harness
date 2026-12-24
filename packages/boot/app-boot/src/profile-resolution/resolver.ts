@@ -84,13 +84,13 @@ function bunRuntime(): BunRuntime | undefined {
 
 function bunInternalModules(bun: BunRuntime): InternalModules {
   const esm = ModuleLoader.fromInternal()
-  if (esm === undefined) throw new Error('profile resolution: Bun module loader is unavailable')
+  if (esm === undefined) throw /* plain-error: Bun runtime probe failed before profile resolution starts. */ new Error('profile resolution: Bun module loader is unavailable')
   const cjs = (createRequire(import.meta.url)('node:module') as { Module: CommonJsModule }).Module
   return {
     esm,
     esmDefaultResolve(specifier, context) {
       const parentURL = context.parentURL
-      if (parentURL === undefined) throw new Error('profile resolution: Bun default resolution requires a parent URL')
+      if (parentURL === undefined) throw /* plain-error: resolver hook received a context without a parent URL. */ new Error('profile resolution: Bun default resolution requires a parent URL')
       const conditions = context.conditions
       const requireMode = conditions !== undefined
         && conditions.includes('require')

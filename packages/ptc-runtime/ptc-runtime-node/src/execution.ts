@@ -27,7 +27,7 @@ const runtimeErase: RuntimeErase = typeof (process.versions as NodeJS.ProcessVer
     name: 'Node',
     erase: (source) => {
       const strip = nodeModule.stripTypeScriptTypes
-      if (typeof strip !== 'function') throw new Error('ptc-runtime-node: stripTypeScriptTypes is unavailable')
+      if (typeof strip !== 'function') throw /* plain-error: runtime lacks the TypeScript erasure API required by this evaluator. */ new Error('ptc-runtime-node: stripTypeScriptTypes is unavailable')
       return strip(source)
     },
   }

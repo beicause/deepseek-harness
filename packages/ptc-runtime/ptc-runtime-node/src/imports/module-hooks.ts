@@ -36,7 +36,7 @@ export class ModuleHooksImportLoader {
    */
   constructor(handler: ProgramImportHandler = () => ({ type: 'default' }), disableNodeApi = false) {
     if (typeof module.registerHooks !== 'function') {
-      throw new Error('PTC native imports require Node module.registerHooks, which Bun does not provide')
+      throw /* plain-error: evaluator setup reports the unavailable Node module hook API. */ new Error('PTC native imports require Node module.registerHooks, which Bun does not provide')
     }
     this.disableNodeApi = disableNodeApi
     this.hooks = module.registerHooks({

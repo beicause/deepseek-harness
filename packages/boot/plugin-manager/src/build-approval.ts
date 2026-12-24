@@ -87,14 +87,14 @@ export function blockedBuildNames(output: string): string[] {
 async function trustedDependenciesManifest(dir: string, names: readonly string[]): Promise<string | undefined> {
   const path = join(dir, 'package.json')
   const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('profile package.json must be a JSON object')
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw /* plain-error: profile build approval manifest validation. */ new Error('profile package.json must be a JSON object')
   const manifest = parsed as Record<string, unknown>
   const existing = manifest.trustedDependencies
   const trusted: string[] = []
   if (existing !== undefined) {
-    if (!Array.isArray(existing)) throw new Error('trustedDependencies must be a list of package names')
+    if (!Array.isArray(existing)) throw /* plain-error: profile build approval manifest validation. */ new Error('trustedDependencies must be a list of package names')
     for (const item of existing) {
-      if (typeof item !== 'string') throw new Error('trustedDependencies must be a list of package names')
+      if (typeof item !== 'string') throw /* plain-error: profile build approval manifest validation. */ new Error('trustedDependencies must be a list of package names')
       trusted.push(item)
     }
   }

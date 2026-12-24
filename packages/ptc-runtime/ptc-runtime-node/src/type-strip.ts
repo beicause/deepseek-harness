@@ -6,7 +6,8 @@ const UNSUPPORTED_CODE = 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'
 const INVALID_CODE = 'ERR_INVALID_TYPESCRIPT_SYNTAX'
 
 function syntaxError(code: string, message: string): SyntaxError {
-  return Object.assign(new SyntaxError(message), { code })
+  const error = /* plain-error: model program syntax failures report the evaluator code. */ new SyntaxError(message)
+  return Object.assign(error, { code })
 }
 
 function unsupported(message: string): SyntaxError {

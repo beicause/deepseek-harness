@@ -251,7 +251,7 @@ function isRelativeSpecifier(specifier: string): boolean {
 /** Bun has no synchronous resolver hooks; use its ESM resolver against the importing file. */
 function resolveBunImport(specifier: string, parentURL: string): ResolveFnOutput {
   const bun = bunResolveRuntime()
-  if (bun === undefined) throw new Error('PTC imports require Node module.registerHooks or Bun.resolveSync')
+  if (bun === undefined) throw /* plain-error: evaluator import resolution reports the unavailable runtime API. */ new Error('PTC imports require Node module.registerHooks or Bun.resolveSync')
   const parent = parentURL.startsWith('file:') ? fileURLToPath(parentURL) : parentURL
   // Bun resolves relative specifiers only when the parent names a directory.
   const resolutionParent = isRelativeSpecifier(specifier) && !parentURL.endsWith('/') && !parent.endsWith(sep) ? dirname(parent) : parent

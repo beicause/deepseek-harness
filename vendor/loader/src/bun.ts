@@ -1,8 +1,8 @@
 /** Bun-backed module resolution used when Node's private module loader is unavailable. */
-import { readFileSync } from 'node:fs'
+import fs from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import path from 'node:path'
+import url from 'node:url'
 import type { Dict } from '@deepseek-ai/cosmokit'
 import type { ModuleJob, ModuleLoaderV2, ResolveResult } from './internal.ts'
 
@@ -11,16 +11,22 @@ export interface BunRuntime {
   resolveSync(specifier: string, parent: string, esm?: boolean): string
 }
 
-const sourceRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
-const sourceRootManifest = (() => {
+interface BunWorkspace {
+  root: string
+  manifest: string
+}
+
+function workspaceManifest(): BunWorkspace | undefined {
   try {
-    const manifest = JSON.parse(readFileSync(join(sourceRoot, 'package.json'), 'utf8')) as { name?: string }
-    return manifest.name === '@deepseek-ai/dsh-root' ? join(sourceRoot, 'package.json') : undefined
+    const root = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../..')
+    const manifestPath = path.join(root, 'package.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: string }
+    return manifest.name === '@deepseek-ai/dsh-root' ? { root, manifest: manifestPath } : undefined
   } catch (_error) {
     // An installed or bundled loader has no workspace root; it resolves from the importer.
     return undefined
   }
-})()
+}
 
 /** Empty Node ESM cache: Bun retains no module jobs, while HMR still calls Map methods on the cache. */
 class EmptyLoadCache extends Map<string, Dict<ModuleJob>> {
@@ -29,18 +35,21 @@ class EmptyLoadCache extends Map<string, Dict<ModuleJob>> {
   override set(_url: string, _value?: string | Dict<ModuleJob>, _job?: ModuleJob): this { return this }
 }
 
-function isWithinSourceRoot(path: string): boolean {
-  const relativePath = relative(sourceRoot, path)
-  return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath))
+function isWithinSourceRoot(root: string, targetPath: string): boolean {
+  const relativePath = path.relative(root, targetPath)
+  return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath))
 }
 
 function resolveBunTarget(bun: BunRuntime, specifier: string, parent: string, esm: boolean): string {
-  if (sourceRootManifest !== undefined && isWithinSourceRoot(parent) && specifier.startsWith('@deepseek-ai/')) {
-    try {
-      const resolved = bun.resolveSync(specifier, sourceRootManifest, esm)
-      if (isWithinSourceRoot(resolved)) return resolved
-    } catch (_error) {
-      // Specifiers outside the workspace path map fall back to the importer.
+  if (specifier.startsWith('@deepseek-ai/')) {
+    const workspace = workspaceManifest()
+    if (workspace !== undefined && isWithinSourceRoot(workspace.root, parent)) {
+      try {
+        const resolved = bun.resolveSync(specifier, workspace.manifest, esm)
+        if (isWithinSourceRoot(workspace.root, resolved)) return resolved
+      } catch (_error) {
+        // Specifiers outside the workspace path map fall back to the importer.
+      }
     }
   }
   return bun.resolveSync(specifier, parent, esm)
@@ -52,10 +61,10 @@ function isRelativeSpecifier(specifier: string): boolean {
 
 function bunParentPath(parentURL: string, specifier: string): string {
   const fileURL = parentURL.startsWith('file:')
-  const path = fileURL ? fileURLToPath(parentURL) : parentURL
-  const directory = parentURL.endsWith('/') || path.endsWith(sep)
-  if (isRelativeSpecifier(specifier) && !directory) return dirname(path)
-  return path
+  const parentPath = fileURL ? url.fileURLToPath(parentURL) : parentURL
+  const directory = parentURL.endsWith('/') || parentPath.endsWith(path.sep)
+  if (isRelativeSpecifier(specifier) && !directory) return path.dirname(parentPath)
+  return parentPath
 }
 
 /**
@@ -63,7 +72,7 @@ function bunParentPath(parentURL: string, specifier: string): string {
  * @returns the Bun runtime, or undefined under Node.
  */
 export function bunRuntime(): BunRuntime | undefined {
-  if (typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string') return undefined
+  if (typeof process === 'undefined' || typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string') return undefined
   return (globalThis as { Bun?: BunRuntime }).Bun
 }
 
@@ -82,15 +91,15 @@ export function resolveBunSpecifier(
   const parent = bunParentPath(parentURL, specifier)
   const resolved = resolveBunTarget(bun, specifier, parent, esm)
   if (isBuiltin(resolved)) return { url: resolved, format: 'builtin' }
-  if (resolved.startsWith('file:')) return { url: resolved, format: formatForFile(fileURLToPath(resolved)) }
-  if (!isAbsolute(resolved)) {
+  if (resolved.startsWith('file:')) return { url: resolved, format: formatForFile(url.fileURLToPath(resolved)) }
+  if (!path.isAbsolute(resolved)) {
     return { url: resolved, format: resolved.startsWith('data:') ? 'module' : 'builtin' }
   }
-  return { url: pathToFileURL(resolved).href, format: formatForFile(resolved) }
+  return { url: url.pathToFileURL(resolved).href, format: formatForFile(resolved) }
 }
 
-function formatForFile(path: string): ResolveResult['format'] {
-  switch (extname(path).toLowerCase()) {
+function formatForFile(targetPath: string): ResolveResult['format'] {
+  switch (path.extname(targetPath).toLowerCase()) {
     case '.json': return 'json'
     case '.wasm': return 'wasm'
     case '.cjs':
