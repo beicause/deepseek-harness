@@ -1,10 +1,12 @@
 /** Adapt runner-local import decisions to Node's VM module callbacks. */
 import * as vm from 'node:vm'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname, extname } from 'node:path'
+import { dirname, extname, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { types } from 'node:util'
-import { registerHooks, type ImportAttributes, type ResolveFnOutput } from 'node:module'
+import * as nodeModule from 'node:module'
+import type { ImportAttributes, ResolveFnOutput } from 'node:module'
 import type { ProgramImportHandler } from '../evaluators/types.ts'
 import { disabledImportError } from '../node-api-policy.ts'
 import { ImportEvaluationEndedError } from './evaluation-ended.ts'
@@ -219,9 +221,10 @@ export class VmModuleImportLoader {
 
 /** Resolve with the native loader's conditions and flags while retaining the importing filename. */
 function resolveImport(specifier: string, parentURL: string): ResolveFnOutput {
+  if (typeof nodeModule.registerHooks !== 'function') return resolveBunImport(specifier, parentURL)
   const marker = 'dsh-ptc:resolve'
   let format: ResolveFnOutput['format']
-  const hooks = registerHooks({
+  const hooks = nodeModule.registerHooks({
     resolve(request, context, nextResolve) {
       if (request !== marker) return nextResolve(request, context)
       const resolved = nextResolve(specifier, { ...context, parentURL })
@@ -231,6 +234,50 @@ function resolveImport(specifier: string, parentURL: string): ResolveFnOutput {
   })
   try { return { url: import.meta.resolve(marker), format } }
   finally { hooks.deregister() }
+}
+
+interface BunResolveRuntime {
+  resolveSync(specifier: string, parent: string, esm?: boolean): string
+}
+
+function bunResolveRuntime(): BunResolveRuntime | undefined {
+  return (globalThis as { Bun?: BunResolveRuntime }).Bun
+}
+
+/** Bun has no synchronous resolver hooks; use its ESM resolver against the importing file. */
+function resolveBunImport(specifier: string, parentURL: string): ResolveFnOutput {
+  const bun = bunResolveRuntime()
+  if (bun === undefined) throw new Error('PTC imports require Node module.registerHooks or Bun.resolveSync')
+  const parent = parentURL.startsWith('file:') ? fileURLToPath(parentURL) : parentURL
+  const resolved = bun.resolveSync(specifier, parent, true)
+  if (!isAbsolute(resolved)) return { url: resolved, format: resolved.startsWith('node:') ? 'builtin' : undefined }
+  return { url: pathToFileURL(resolved).href, format: fileFormat(resolved) }
+}
+
+/** Determine the module format for a resolved Bun file path. */
+function fileFormat(filename: string): ResolveFnOutput['format'] {
+  const extension = extname(filename)
+  if (extension === '.mjs') return 'module'
+  if (extension === '.cjs') return 'commonjs'
+  if (extension === '.json') return 'json'
+  if (extension !== '.js') return undefined
+  let directory = dirname(filename)
+  for (;;) {
+    const manifest = `${directory}/package.json`
+    if (existsSync(manifest)) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'))
+        const type = typeof parsed === 'object' && parsed !== null && 'type' in parsed ? parsed.type : undefined
+        return type === 'module' ? 'module' : 'commonjs'
+      } catch (_error) {
+        // Invalid package metadata falls back to Node's extension default.
+        return 'commonjs'
+      }
+    }
+    const parent = dirname(directory)
+    if (parent === directory) return 'commonjs'
+    directory = parent
+  }
 }
 
 /** Explicit file ESM stays in the evaluator; other formats retain Node's loader. */

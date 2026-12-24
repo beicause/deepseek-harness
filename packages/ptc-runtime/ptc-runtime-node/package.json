@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-ptc-runtime-node",
-  "description": "Node PTC execution with async function, REPL, scoped REPL and VM Script evaluators and optional retained state",
+  "description": "PTC execution in Node or Bun with async function, REPL, scoped REPL and VM Script evaluators and optional retained state",
   "version": "0.3.0-rc.5",
   "publishConfig": {
     "access": "public"

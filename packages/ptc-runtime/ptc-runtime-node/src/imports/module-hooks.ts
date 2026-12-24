@@ -35,6 +35,9 @@ export class ModuleHooksImportLoader {
    * @param disableNodeApi - When true, reject all imports not satisfied by `handler` as a module.
    */
   constructor(handler: ProgramImportHandler = () => ({ type: 'default' }), disableNodeApi = false) {
+    if (typeof module.registerHooks !== 'function') {
+      throw new Error('PTC native imports require Node module.registerHooks, which Bun does not provide')
+    }
     this.disableNodeApi = disableNodeApi
     this.hooks = module.registerHooks({
       resolve: (specifier, context, nextResolve) => {

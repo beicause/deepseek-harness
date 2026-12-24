@@ -1,5 +1,5 @@
 /** Select program syntax and own temporary or retained Node processes. */
-import { stripTypeScriptTypes } from 'node:module'
+import * as nodeModule from 'node:module'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { PtcRuntimeError, type PtcProgramFormat, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
@@ -10,6 +10,38 @@ import { validateBindings } from './bindings.ts'
 import type { PolicyProcesses } from './policy-processes.ts'
 import { ProgramWorker } from './worker.ts'
 import { quietRuntimeCall } from './environment.ts'
+
+interface BunTranspiler {
+  transformSync(source: string): string
+}
+
+/** Runtime-selected TypeScript syntax erasure. */
+interface RuntimeErase {
+  readonly name: 'Bun' | 'Node'
+  erase(source: string): string
+}
+
+function bunRuntimeTranspiler(): { new (options: { loader: 'ts' }): BunTranspiler } | undefined {
+  return (globalThis as { Bun?: { Transpiler?: new (options: { loader: 'ts' }) => BunTranspiler } }).Bun?.Transpiler
+}
+
+const runtimeErase: RuntimeErase = bunRuntimeTranspiler() !== undefined
+  ? {
+    name: 'Bun',
+    erase: (source) => {
+      const Transpiler = bunRuntimeTranspiler()
+      if (Transpiler === undefined) throw new Error('ptc-runtime-node: Bun.Transpiler is unavailable')
+      return new Transpiler({ loader: 'ts' }).transformSync(source)
+    },
+  }
+  : {
+    name: 'Node',
+    erase: (source) => {
+      const strip = nodeModule.stripTypeScriptTypes
+      if (typeof strip !== 'function') throw new Error('ptc-runtime-node: stripTypeScriptTypes is unavailable')
+      return strip(source)
+    },
+  }
 
 /** Syntax, state retention and model guidance selected during provider construction. */
 export interface ExecutionMode {
@@ -134,9 +166,9 @@ class NodeExecution {
   }
 }
 
-/** Erase TypeScript syntax without printing Node's warning for the experimental stripping API, which the host itself uses. */
+/** Erase TypeScript syntax without printing the runtime's experimental-feature warning. */
 function stripTypeScript(source: string): string {
-  return quietRuntimeCall(() => stripTypeScriptTypes(source))
+  return quietRuntimeCall(() => runtimeErase.erase(source))
 }
 
 const STRIP_PREFIX = 'async function __dsh_program__() {\n'
@@ -165,7 +197,7 @@ function resolveMode(config: ResolvedConfig): ExecutionMode {
     case 'per-call': return {
       format: 'function-body',
       retainsState: false,
-      executionInstructions: 'The program is the body of an async TypeScript function; only erasable syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level await and return are supported. ' + outputInstructions + ' Each call runs in a fresh Node process. Node APIs are available through await import(...). Relative paths use the supplied working directory; process.env starts empty. Direct filesystem access follows this execution\'s sandbox policy.',
+      executionInstructions: `The program is the body of an async TypeScript function; only erasable syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level await and return are supported. ${outputInstructions} Each call runs in a fresh ${runtimeErase.name} process. Node APIs are available through await import(...). Relative paths use the supplied working directory; process.env starts empty. Direct filesystem access follows this execution\'s sandbox policy.`,
       stripTypes(program) {
         const stripped = stripTypeScript(STRIP_PREFIX + program + STRIP_SUFFIX)
         return stripped.slice(STRIP_PREFIX.length, stripped.length - STRIP_SUFFIX.length)
@@ -184,7 +216,7 @@ function resolveMode(config: ResolvedConfig): ExecutionMode {
       }
     }
     case 'vm-script': {
-      let lifetime = 'Each call runs in a fresh Node process.'
+      let lifetime = `Each call runs in a fresh ${runtimeErase.name} process.`
       if (config.scriptPersistence) {
         lifetime = 'Variables, functions, and imported modules remain in memory for this Agent across calls.'
       } else if (disableNodeApi) {
