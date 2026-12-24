@@ -22,6 +22,7 @@ import {
   runnerEnvironment,
   runnerInvocationAvailable,
   runnerStdio,
+  runnerTargetDelimiter,
   spawnRunnerInvocation,
   WINDOWS_RUNNER_SELECTION,
 } from './runner-launch.ts'
@@ -145,7 +146,7 @@ export function launchWindowsJob(
   try {
     child = (internals.spawn ?? spawn)(command, [
       ...prefix,
-      '--',
+      ...runnerTargetDelimiter(),
       ...spec.argv,
     ], {
       cwd: process.cwd(),

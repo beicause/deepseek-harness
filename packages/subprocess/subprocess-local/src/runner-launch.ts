@@ -109,6 +109,17 @@ export function parseRunnerTargetArgv(argv: readonly string[]): string[] {
 }
 
 /**
+ * Build the private delimiter before target argv. Bun consumes one `--`
+ * following the runner entry path, so it needs a duplicated delimiter.
+ * @returns delimiter arguments placed between the runner entry and target argv.
+ */
+export function runnerTargetDelimiter(): string[] {
+  return typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string'
+    ? ['--', '--']
+    : ['--']
+}
+
+/**
  * Build direct Linux target stdio, or isolated Windows runner stdio with IPC
  * on fd 3 and target carriers on fd 4 through fd 6; optional control uses fd 7.
  * @param spec - ordinary subprocess request whose stdio modes are preserved.

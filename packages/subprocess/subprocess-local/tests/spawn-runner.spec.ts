@@ -38,6 +38,7 @@ import {
   runnerEnvironment,
   runnerInvocationAvailable,
   runnerStdio,
+  runnerTargetDelimiter,
   resolveWindowsExecutable,
   spawnRunnerInvocation,
   SUBPROCESS_RUNNER_ENV,
@@ -294,6 +295,20 @@ describe('runner launch inputs', () => {
       ...spec,
       stdio: { stdin: 'ignore', stdout: 'inherit', stderr: 'pipe' },
     }, true, 17)).toEqual(['ignore', 'ignore', 'ignore', 'ipc', 17, 1, 'pipe'])
+  })
+
+  it('duplicates the runner delimiter only under Bun', () => {
+    const versions = process.versions as NodeJS.ProcessVersions & { bun?: string }
+    const original = Object.getOwnPropertyDescriptor(versions, 'bun')
+    try {
+      Object.defineProperty(versions, 'bun', { configurable: true, value: 'test' })
+      expect(runnerTargetDelimiter()).toEqual(['--', '--'])
+      Reflect.deleteProperty(versions, 'bun')
+      expect(runnerTargetDelimiter()).toEqual(['--'])
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(versions, 'bun')
+      else Object.defineProperty(versions, 'bun', original)
+    }
   })
 
   it('removes ambient Node and tsx controls from the bootstrap environment only', () => {
