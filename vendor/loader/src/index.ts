@@ -19,6 +19,8 @@ export * from './config/tree.ts'
 export * from './config/utils.ts'
 /** Re-export Node internal module loader compatibility types. */
 export * from './internal.ts'
+/** Re-export Bun module resolution helpers. */
+export * from './bun.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {

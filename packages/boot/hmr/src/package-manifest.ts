@@ -148,6 +148,8 @@ export class PackageManifests {
    * @param manifest - absolute path of the changed `package.json`.
    */
   invalidate(manifest: string): void {
+    // Bun exposes neither Node's ESM resolver cache nor the internal binding these hooks replace.
+    if (typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string') return
     const native = this.installPackageHooks()
     const directory = dirname(manifest)
     this.directories.add(directory)
