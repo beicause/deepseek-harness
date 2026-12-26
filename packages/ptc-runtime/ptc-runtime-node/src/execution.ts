@@ -1,5 +1,5 @@
 /** Select program syntax and own temporary or retained Node processes. */
-import { stripTypeScriptTypes } from 'node:module'
+import * as nodeModule from 'node:module'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { PtcRuntimeError, type PtcRunRequest, type PtcRunResult, type PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
@@ -9,6 +9,29 @@ import { validateBindings } from './bindings.ts'
 import type { PolicyProcesses } from './policy-processes.ts'
 import { ProgramWorker } from './worker.ts'
 import { quietRuntimeCall } from './environment.ts'
+import { stripTypeScriptPreservingPositions } from './type-strip.ts'
+
+/** Runtime-selected TypeScript syntax erasure. */
+interface RuntimeErase {
+  readonly name: 'Bun' | 'Node'
+  erase(source: string): string
+}
+
+const runtimeErase: RuntimeErase = typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun === 'string'
+  ? {
+    name: 'Bun',
+    erase: stripTypeScriptPreservingPositions,
+  }
+  : {
+    name: 'Node',
+    erase: (source) => {
+      const strip = nodeModule.stripTypeScriptTypes
+      if (typeof strip !== 'function') throw /* plain-error: runtime lacks the TypeScript erasure API required by this evaluator. */ new Error('ptc-runtime-node: stripTypeScriptTypes is unavailable')
+      return strip(source)
+    },
+  }
+
+const apiSurface = runtimeErase.name === 'Bun' ? 'Node-compatible APIs' : 'Node APIs'
 
 /** Syntax and model guidance selected during provider construction. */
 export interface ExecutionMode {
@@ -131,15 +154,15 @@ class NodeExecution {
   }
 }
 
-/** Erase TypeScript syntax without printing Node's warning for the experimental stripping API, which the host itself uses. */
+/** Erase TypeScript syntax without printing the runtime's experimental-feature warning. */
 function stripTypeScript(source: string): string {
-  return quietRuntimeCall(() => stripTypeScriptTypes(source))
+  return quietRuntimeCall(() => runtimeErase.erase(source))
 }
 
 /** Scoped REPL guidance. */
 function scopedReplMode(outputInstructions: string, disableNodeApi: boolean): ExecutionMode {
   const environmentGuidance = disableNodeApi
-    ? 'Module loading (import, require, and module), WebAssembly, Web/network APIs (including fetch), and Node APIs (including process and Buffer) are unavailable.'
+    ? `Module loading (import, require, and module), WebAssembly, Web/network APIs (including fetch), and ${apiSurface} (including process and Buffer) are unavailable.`
     : 'Use await import(...) for modules; require and module are unavailable. Relative import specifiers resolve from the working directory of this environment\'s first program, while process.cwd() and relative file paths follow each program\'s working directory. Direct filesystem access follows the environment\'s launch-time sandbox policy; process.env starts empty.'
   return {
     format: 'scoped-repl',

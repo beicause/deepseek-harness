@@ -1,5 +1,5 @@
 ---
-description: "在 Node 进程中运行 TypeScript 程序，可选择保留内存，使用会话文件系统沙箱与可配置的执行限制。"
+description: "在 Node 或 Bun 进程中运行 TypeScript 程序，可选择保留内存，使用会话文件系统沙箱与可配置的执行限制。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-执行模型编写的 TypeScript，并提供宿主异步函数，为每个 Agent 保留 scoped REPL。提供方在进程启动时应用文件沙箱策略，返回捕获日志、无损 JSON 或结构化失败。执行时限、输出上限和 V8 堆上限约束运行。未确认的停止请求与单次执行完成后清理受管进程范围；约束不可用时执行失败。
+执行模型编写的 TypeScript，并提供宿主异步函数，为每个 Agent 保留 scoped REPL。提供方在进程启动时应用文件沙箱策略，返回捕获日志、无损 JSON 或结构化失败。执行时限和输出上限约束运行；V8 堆上限仅在 Node 下生效。未确认的停止请求与单次执行完成后清理受管进程范围；约束不可用时执行失败。
 
 ## 目录
 
@@ -52,7 +52,7 @@ kind: "package-reference"
 | `timeoutMs` | `120,000` | 默认经过时间截止，包括嵌套工具与审批等待 |
 | `maxTimeoutMs` | `600,000` | 解析器应用的经过时间截止上限 |
 | `maxOutputBytes` | `67,108,864` | 序列化日志与完成值或诊断的合计预算 |
-| `maxOldGenerationSizeMb` | `512` | V8 老生代堆上限，单位 MiB |
+| `maxOldGenerationSizeMb` | `512` | V8 老生代堆上限，单位 MiB；仅在 Node 下生效 |
 | `maxMessageBytes` | `134,217,728` | 控制消息、未完成绑定参数字节和排队控制写入的上限 |
 | `maxPendingCalls` | `128` | 同时进行的 Host 绑定调用数量上限 |
 | `stopGraceMs` | `3,000` | 终止进程前等待协作式停止确认的时间 |
@@ -73,7 +73,7 @@ kind: "package-reference"
 
 对于其他值，`inspect(...values)` 直接渲染字符串，并使用 Node 的 `util.inspect` 格式化其他类型，不限制预览深度、数组项数或字符串长度。undefined 属性、Error 对象和循环引用均会展示。注册的 Image 可以直接输出，也可以在 Node 格式化嵌套值时输出，包括 Map 条目、Set 的值以及可枚举的 Symbol 属性。自定义 inspect 方法决定会访问哪些嵌套值。文本和所选图片在共享输出预算内遵循参数顺序。如果对象格式化抛错，此前 inspect 的参数仍然可见。每个文本输出组以换行结尾，原始流写入则保留实际文本。
 
-运行时提供完整的 Node 原生 console，其 stdout 和 stderr 写入会进入捕获输出。模型指引要求：“使用 inspect(...values) 展示输出，不要使用 console。”
+运行时提供其受管运行时完整的原生 console，其 stdout 和 stderr 写入会进入捕获输出。模型指引要求：“使用 inspect(...values) 展示输出，不要使用 console。”
 
 模型指引还要求：raw 模板字面量（`String.raw`）只用于反斜杠必须原样保留的短文本，例如正则表达式。其他文本，包括文件内容和命令，用普通字符串书写；文件内容写成逐行引号字符串组成的数组，再用换行符拼接。
 
@@ -81,7 +81,7 @@ kind: "package-reference"
 
 `run_code` 设置 `discardCompletion: true`：函数返回值和末尾表达式的值不经过 JSON 序列化，也不出现在结果中，显式 inspect 的输出仍然可见。直接调用运行时的消费方在未设置此选项时，仍可取得原有的无损 JSON 完成值。
 
-直接文件系统、网络与子进程操作仍是 Node 操作，受所选 OS 沙箱约束。嵌套 Host 绑定通过控制通道调用；PTC 工具调用保留注册表的可见性、排序、日志和审批规则。运行程序不会改变 Session 的常设策略，也不会在拒绝后自动重放程序。
+直接文件系统、网络与子进程操作仍是宿主运行时操作，受所选 OS 沙箱约束。嵌套 Host 绑定通过控制通道调用；PTC 工具调用保留注册表的可见性、排序、日志和审批规则。运行程序不会改变 Session 的常设策略，也不会在拒绝后自动重放程序。
 
 <a id="persistent-repl"></a>
 ### Scoped REPL 执行
@@ -122,11 +122,11 @@ PTC 消费方按 [dsh-tool-registry-ptc](../../core/tool-registry-ptc/README.zh.
 
 Host 负责策略、截止时间、绑定查找和进程清理。子进程负责程序求值与绑定代理；即使使用预期的控制描述符，模型编写的代码仍是不可信对端。
 
-`createExecution()` 在提供方加载时一次性确定模型指导和进程生命周期。提供方处理执行准入与取消。统一的执行所有者创建临时进程，或在启用状态保留时复用所有者的进程；二者都由 `ProgramWorker` 负责启动、截止时间、绑定分派和清理。子进程会丢弃运行时自身触发的实验性功能警告（`vm.USE_MAIN_CONTEXT_DEFAULT_LOADER` 和 `stripTypeScriptTypes`），它们不会进入程序输出；程序自己发出的警告照常打印，宿主擦除类型时也不打印 `stripTypeScriptTypes` 警告。共用的子进程循环通过 `createScopedReplEvaluator()` 创建 scoped REPL 求值器，提供全局变量、求值与清理操作，与进程生命周期独立。运行时等待初始化求值结束，不等待或展开其完成值；随后等待 Host 确认，再执行用户程序。求值器报告完成时立即结算用户程序；随后运行的微任务不能再输出内容或调用绑定。REPL 诊断也可以结算当前运行。scoped REPL 求值器还接受三个创建参数：`strict`（默认开）、`codeGeneration`（默认关）和 `finalExpression`（默认开）。运行时总是取默认值，scoped REPL 的模型说明描述的也是默认值；其他取值是设计上为以后的配置预留的，两种状态都有测试。重复声明通知同样是预留的钩子，不输出任何内容。[`ScopedReplEvaluatorOptions`](src/evaluator/scoped-repl-evaluator.ts) 记录每个参数改变什么。
+`createExecution()` 在提供方加载时一次性确定模型指导和进程生命周期。提供方处理执行准入与取消。统一的执行所有者创建临时进程，或在启用状态保留时复用所有者的进程；二者都由 `ProgramWorker` 负责启动、截止时间、绑定分派和清理。子进程会丢弃运行时自身触发的实验性功能警告（`vm.USE_MAIN_CONTEXT_DEFAULT_LOADER` 和 `stripTypeScriptTypes`），它们不会进入程序输出；程序自己发出的警告照常打印，宿主擦除类型时也不打印 `stripTypeScriptTypes` 警告。在 Bun 下，宿主使用 TypeScript 编译器 API 擦除类型并保留每个源码位置，遇到不可擦除语法时拒绝，而不是转换。共用的子进程循环通过 `createScopedReplEvaluator()` 创建 scoped REPL 求值器，提供全局变量、求值与清理操作，与进程生命周期独立。运行时等待初始化求值结束，不等待或展开其完成值；随后等待 Host 确认，再执行用户程序。求值器报告完成时立即结算用户程序；随后运行的微任务不能再输出内容或调用绑定。REPL 诊断也可以结算当前运行。scoped REPL 求值器还接受三个创建参数：`strict`（默认开）、`codeGeneration`（默认关）和 `finalExpression`（默认开）。运行时总是取默认值，scoped REPL 的模型说明描述的也是默认值；其他取值是设计上为以后的配置预留的，两种状态都有测试。重复声明通知同样是预留的钩子，不输出任何内容。[`ScopedReplEvaluatorOptions`](src/evaluator/scoped-repl-evaluator.ts) 记录每个参数改变什么。
 
 ### 启动与控制
 
-Host 擦除可擦除类型；需要启动进程时，在配置的执行世界中解析可执行文件与 bootstrap，通过 `ctx.sandbox` 等待 argv 限制准备完成，再通过 `ctx.subprocess` 启动。限制准备完成后会再次检查取消状态，因此提供方在取消后返回也无法启动程序。接管继承的控制通道后，子进程在 OS 环境中只保留可执行文件搜索路径、Windows 系统路径和临时路径，并将程序可见的 `process.env` 替换为空字典。`node:process` 的具名导出同步更新，因此导入也会获得空环境。Windows ACL 初始化接收父进程各自的 `TEMP` 和 `TMP` 值以使用共享授权锁，然后在启动程序前将二者替换为私有目录。这些原生路径使嵌套进程创建和原生临时文件 API 仍可正常工作。Host 仅在子进程启动时保留 `ELECTRON_RUN_AS_NODE`，使桌面端可执行文件运行 Node bootstrap；bootstrap 在求值模型代码前删除该选择变量。堆上限通过 Node argv 或为打包可执行文件由提供方构造的 `NODE_OPTIONS` 值传递；环境中的加载器和调试器标志会被丢弃。
+Host 擦除可擦除类型；需要启动进程时，在配置的执行世界中解析可执行文件与 bootstrap，通过 `ctx.sandbox` 等待 argv 限制准备完成，再通过 `ctx.subprocess` 启动。限制准备完成后会再次检查取消状态，因此提供方在取消后返回也无法启动程序。接管继承的控制通道后，子进程在 OS 环境中只保留可执行文件搜索路径、Windows 系统路径和临时路径，并将程序可见的 `process.env` 替换为空字典。`node:process` 的具名导出同步更新，因此导入也会获得空环境。Windows ACL 初始化接收父进程各自的 `TEMP` 和 `TMP` 值以使用共享授权锁，然后在启动程序前将二者替换为私有目录。这些原生路径使嵌套进程创建和原生临时文件 API 仍可正常工作。Host 仅在子进程启动时保留 `ELECTRON_RUN_AS_NODE`，使桌面端可执行文件运行 Node bootstrap；bootstrap 在求值模型代码前删除该选择变量。在 Node 下，堆上限通过 Node argv 或为打包可执行文件由提供方构造的 `NODE_OPTIONS` 值传递；Bun 接受堆标志但不应用。环境中的加载器和调试器标志会被丢弃。
 
 控制通信使用继承管道上的逐行 JSON，与 stdout/stderr 分离。RPC 适配层限制每条消息和原生写入队列的大小，在通道关闭时拒绝待完成的传输调用，关闭后不再执行方法。不支持的方法会收到错误回复。Host 在分派前校验绑定名称和无损 JSON。
 
@@ -155,7 +155,7 @@ handler 接收程序的动态导入以及 VM 加载的 ESM 依赖中的静态与
 - `{ type: 'redirect', specifier }` 使用原始属性解析并加载替换后的模块标识符。
 - `{ type: 'module', exports }` 将自有、可枚举的字符串属性暴露为模块导出，包括名为 `default` 的属性。
 
-默认导入和重定向导入相对于实际导入文件解析；替换后的模块标识符不会再次进入 handler。scoped REPL 使用 Node ESM 解析器，沿用 runner 当前启用的条件和标志，通过 `SourceTextModule` 在 Script context 内加载 `.mjs` 文件以及 Node 解析结果标记为 `module` 的 `.js` 文件。其静态依赖、再导出和稍后的动态导入都调用同一个支持异步决策的 handler。每个求值器按解析后的 URL 缓存文件模块，包括模块与 handler 失败；静态导入只绑定一次。若模块的链接或求值因先前求值结束而失败，后续求值会重新加载该模块，成功求值的模块仍保留身份。模块保留 `import.meta.url`、`filename`、`dirname`、`resolve()` 和 `main: false`。其他格式使用 Node 加载器；未提供 handler 时，所有导入也使用 Node 加载器。handler 抛出值或拒绝会使导入该依赖的模块图失败，不会回退；无关模块图仍可使用。调用 handler 前会拒绝 source 阶段导入，并拒绝 VM 加载的 ESM 上的导入属性。
+默认导入和重定向导入相对于实际导入文件解析；替换后的模块标识符不会再次进入 handler。scoped REPL 使用 Node ESM 解析器，在 Bun 下使用 `Bun.resolveSync`，沿用 runner 当前启用的条件和标志，通过 `SourceTextModule` 在 Script context 内加载 `.mjs` 文件以及解析结果标记为 `module` 的 `.js` 文件。其静态依赖、再导出和稍后的动态导入都调用同一个支持异步决策的 handler。每个求值器按解析后的 URL 缓存文件模块，包括模块与 handler 失败；静态导入只绑定一次。若模块的链接或求值因先前求值结束而失败，后续求值会重新加载该模块，成功求值的模块仍保留身份。模块保留 `import.meta.url`、`filename`、`dirname`、`resolve()` 和 `main: false`。其他格式使用原生加载器；未提供 handler 时，所有导入也使用原生加载器。handler 抛出值或拒绝会使导入该依赖的模块图失败，不会回退；无关模块图仍可使用。调用 handler 前会拒绝 source 阶段导入，并拒绝 VM 加载的 ESM 上的导入属性。
 
 导出值可以是 runner 内的任意对象：原型、私有字段、闭包、循环引用和同步方法都保持正常行为。一个 exports 对象在每个求值器中标识一个模块；名称和值只捕获一次，引用的对象仍可修改。返回不同的 exports 对象会创建另一个模块。每次动态导入以及链接时的每个静态请求都会调用 handler。模块求值失败也会针对该 exports 对象缓存。可调用的 `then` 导出遵循 JavaScript 动态导入的 Promise 同化规则。
 
@@ -165,9 +165,10 @@ handler 接收程序的动态导入以及 VM 加载的 ESM 依赖中的静态与
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Node 提供方：统一执行准入、取消与服务委托 |
+| [`src/index.ts`](src/index.ts) | PTC 提供方：统一执行准入、取消与服务委托 |
 | [`src/config.ts`](src/config.ts) | 限制校验与默认值 |
 | [`src/execution.ts`](src/execution.ts) | scoped REPL 模式、请求解析及临时或保留进程的所有权 |
+| [`src/type-strip.ts`](src/type-strip.ts) | 在 Bun 下擦除 TypeScript 类型并保留源码位置 |
 | [`src/worker.ts`](src/worker.ts) | 共用的进程启动、执行截止与绑定分派；`interruptEvaluation()` 请求协作中断，`terminate()` 终止进程 |
 | [`src/persistent-process.ts`](src/persistent-process.ts) | 默认使用 `scoped-repl` 的已安装入口，委托共用子进程循环 |
 | [`src/imports/vm-modules.ts`](src/imports/vm-modules.ts) | Script 导入决策、递归 ESM 链接与原生加载委托 |
@@ -214,8 +215,9 @@ handler 接收程序的动态导入以及 VM 加载的 ESM 依赖中的静态与
 这些限制界定执行保证与保留的输出。
 
 - **递归导入处理覆盖显式声明的文件 ESM**——CommonJS、推断为 ESM 的文件、TypeScript、data URL 和其他原生加载格式保留各自的依赖加载器。静态导入原生模块时，在求值时捕获合成导出；动态原生导入保留原始命名空间。VM 加载的 ESM 实例与 Node 原生模块缓存独立，共享 Script 全局变量。
+- **Bun 宿主兼容性**——Bun 没有 `module.registerHooks`，因此 scoped REPL 的导入使用 `Bun.resolveSync` 解析。类型擦除使用 TypeScript 编译器 API 并保留源码位置，拒绝不可擦除语法。`maxOldGenerationSizeMb` 在 Bun 下不生效。
 - **约束继承所选后端的限制**——完整与部分强制能力分开报告；沙箱策略与受管进程约束是不同保证。
-- **堆上限不是进程树内存限制**——原生分配与后代进程内存不属于 V8 老生代上限。不提供进程树 CPU 计量器。
+- **堆上限不是进程树内存限制**——在 Node 下，原生分配与后代进程内存不属于 V8 老生代上限；Bun 不应用配置的堆上限。不提供进程树 CPU 计量器。
 - **清理继承子进程的可观测范围**——使用 fallback 的平台上，逃逸的后代可能仍在受管范围之外；参见子进程提供方声明的限制。
 - **无所有者执行是一次性的**：保留状态需要在 `PtcRunRequest` 中传入 `stateOwner`；不提供 yield/wait API。
 - **scoped REPL 在调用开始时拷贝值**——之前的代码之后再赋的值，后面的调用看不到；`let`、`const` 或 `class` 重新声明的初始化表达式读不到同名旧值；`var` 重新声明从旧值开始，所以 `var count = count + 1` 在旧值上加 1，之前是同名的 `let` 或 `const` 时也是这样。之后的调用换了目录，相对的 `import()` 仍按这个环境第一次的工作目录解析；读写文件的相对路径跟随当前目录。`codeGeneration` 限制只拒绝程序环境自己的 `eval`、`Function` 和 WebAssembly 编译，不构成隔离：复制进程序环境的主环境函数，例如 `setTimeout.constructor`，仍能编译代码。最后一条表达式所在行，插入完成值之后的列号右移 17；以 `#!` 开头或任何位置含 `__$binding_` 的程序会被拒绝；包含此前缀的 binding-global 和 error-class 名称会在启动进程前失败；存活的函数会留住它那次调用拷贝进来的所有值。
