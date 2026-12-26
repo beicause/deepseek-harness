@@ -142,3 +142,37 @@ it('preserves approval keys that are not package names', async () => {
     allowBuilds: { 1: true, 'native@1.0.0': 'set this to true or false' },
   })
 })
+
+it('records Bun approvals in package.json trustedDependencies while preserving manifest fields', async () => {
+  const { dir, filename } = fixture('allowBuilds:\n  native: set this to true or false\n  "@scope/other": set this to true or false\n')
+  const manifestPath = join(dir, 'package.json')
+  const manifest = {
+    name: 'profile', dependencies: { example: '^1.0.0' }, trustedDependencies: ['existing', '@scope/other'],
+  }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, 2)}\n`)
+  await approveBuilds(dir, ['native', '@scope/other'], 'bun')
+  expect(parse(readFileSync(filename, 'utf8'))).toEqual({ allowBuilds: { native: true, '@scope/other': true } })
+  expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual({
+    ...manifest, trustedDependencies: ['existing', '@scope/other', 'native'],
+  })
+})
+
+it('keeps package.json untouched for pnpm approvals', async () => {
+  const { dir } = fixture('allowBuilds:\n  native: set this to true or false\n')
+  const manifestPath = join(dir, 'package.json')
+  const original = '{"name":"profile","dependencies":{}}\n'
+  writeFileSync(manifestPath, original)
+  await approveBuilds(dir, ['native'])
+  expect(readFileSync(manifestPath, 'utf8')).toBe(original)
+})
+
+it('rejects invalid Bun trustedDependencies before writing any approval', async () => {
+  const original = 'allowBuilds:\n  native: set this to true or false\n'
+  const { dir, filename } = fixture(original)
+  const manifestPath = join(dir, 'package.json')
+  const manifest = '{"name":"profile","trustedDependencies":["ok",42]}\n'
+  writeFileSync(manifestPath, manifest)
+  await expect(approveBuilds(dir, ['native'], 'bun')).rejects.toThrow('trustedDependencies')
+  expect(readFileSync(filename, 'utf8')).toBe(original)
+  expect(readFileSync(manifestPath, 'utf8')).toBe(manifest)
+})
