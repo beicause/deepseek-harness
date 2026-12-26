@@ -8,5 +8,10 @@ export const createRequire = (): never => {
   throw new Error('node:module is not available in the browser')
 }
 
+/** Fail if browser boot reaches Node's builtin specifier check. */
+export const isBuiltin = (_specifier: string): never => {
+  throw /* plain-error: browser stand-in for node:module fails loudly if reached. */ new Error('node:module is not available in the browser')
+}
+
 /** Type-only peer for the vendored loader. */
 export type LoadHookContext = never

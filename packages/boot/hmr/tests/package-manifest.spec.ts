@@ -429,6 +429,17 @@ describe('package manifest reader parity', { concurrent: false }, () => {
     expect(importerRequire.resolve('pkg')).toBe(join(f.dir, 'b.cjs'))
   })
 
+  it('reports that Bun exposes no cache to invalidate', () => {
+    const f = fixture()
+    const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'bun')
+    Object.defineProperty(process.versions, 'bun', { value: '1.5.0', configurable: true })
+    cleanup.push(() => {
+      if (descriptor === undefined) Reflect.deleteProperty(process.versions, 'bun')
+      else Object.defineProperty(process.versions, 'bun', descriptor)
+    })
+    expect(f.manifests.invalidate(f.manifest)).toBe(false)
+  })
+
   it('keeps readers replaced after installation when disposed', async () => {
     const f = fixture()
     file(f.manifest, '{}')

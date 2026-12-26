@@ -51,12 +51,14 @@ import { createProcessInspector } from './process-inspector.ts'
 import type { ProcessInspector } from './process-inspector.ts'
 import { LocalTerminalHandle } from './terminal.ts'
 import { prepareShellActivity } from './shell-activity.ts'
+import { installBunPtyReadStream } from './bun-pty-tty.ts'
 
 const requireNodePty = createLazyRequire<typeof NodePty>('node-pty', import.meta.url)
 
 /** Load node-pty, reporting a missing or unloadable native module as `SUBPROCESS_PTY_UNAVAILABLE`. */
 function loadNodePty(): typeof NodePty {
   try {
+    installBunPtyReadStream()
     return requireNodePty()
   } catch (error) {
     throw new SubprocessError(

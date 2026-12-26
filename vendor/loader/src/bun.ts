@@ -1,8 +1,8 @@
 /** Bun-backed module resolution used when Node's private module loader is unavailable. */
-import { existsSync, readFileSync } from 'node:fs'
+import fs from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { join, resolve, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import path from 'node:path'
+import url from 'node:url'
 import type { Dict } from '@deepseek-ai/cosmokit'
 import type { ModuleJob, ModuleLoaderV2, ResolveResult } from './internal.ts'
 
@@ -11,8 +11,22 @@ export interface BunRuntime {
   resolveSync(specifier: string, parent: string, esm?: boolean): string
 }
 
-const sourceRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
-let sourceRootManifest: string | undefined | null = null
+interface BunWorkspace {
+  root: string
+  manifest: string
+}
+
+function workspaceManifest(): BunWorkspace | undefined {
+  try {
+    const root = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../..')
+    const manifestPath = path.join(root, 'package.json')
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: string }
+    return manifest.name === '@deepseek-ai/dsh-root' ? { root, manifest: manifestPath } : undefined
+  } catch (_error) {
+    // An installed or bundled loader has no workspace root; it resolves from the importer.
+    return undefined
+  }
+}
 
 /** Empty Node ESM cache: Bun retains no module jobs, while HMR still calls Map methods on the cache. */
 class EmptyLoadCache extends Map<string, Dict<ModuleJob>> {
@@ -21,25 +35,18 @@ class EmptyLoadCache extends Map<string, Dict<ModuleJob>> {
   override set(_url: string, _value?: string | Dict<ModuleJob>, _job?: ModuleJob): this { return this }
 }
 
-function workspaceManifest(): string | undefined {
-  if (sourceRootManifest !== null) return sourceRootManifest
-  try {
-    const manifest = JSON.parse(readFileSync(join(sourceRoot, 'package.json'), 'utf8')) as { name?: string }
-    sourceRootManifest = manifest.name === '@deepseek-ai/dsh-root' ? join(sourceRoot, 'package.json') : undefined
-  } catch (_error) {
-    // An installed or bundled loader has no workspace root; it resolves from the importer.
-    sourceRootManifest = undefined
-  }
-  return sourceRootManifest
+function isWithinSourceRoot(root: string, targetPath: string): boolean {
+  const relativePath = path.relative(root, targetPath)
+  return relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath))
 }
 
 function resolveBunTarget(bun: BunRuntime, specifier: string, parent: string, esm: boolean): string {
   if (specifier.startsWith('@deepseek-ai/')) {
-    const manifest = workspaceManifest()
-    if (manifest !== undefined) {
+    const workspace = workspaceManifest()
+    if (workspace !== undefined && isWithinSourceRoot(workspace.root, parent)) {
       try {
-        const resolved = bun.resolveSync(specifier, manifest, esm)
-        if (resolved.startsWith(`${sourceRoot}${sep}`)) return resolved
+        const resolved = bun.resolveSync(specifier, workspace.manifest, esm)
+        if (isWithinSourceRoot(workspace.root, resolved)) return resolved
       } catch (_error) {
         // Specifiers outside the workspace path map fall back to the importer.
       }
@@ -48,12 +55,24 @@ function resolveBunTarget(bun: BunRuntime, specifier: string, parent: string, es
   return bun.resolveSync(specifier, parent, esm)
 }
 
+function isRelativeSpecifier(specifier: string): boolean {
+  return specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')
+}
+
+function bunParentPath(parentURL: string, specifier: string): string {
+  const fileURL = parentURL.startsWith('file:')
+  const parentPath = fileURL ? url.fileURLToPath(parentURL) : parentURL
+  const directory = parentURL.endsWith('/') || parentPath.endsWith(path.sep)
+  if (isRelativeSpecifier(specifier) && !directory) return path.dirname(parentPath)
+  return parentPath
+}
+
 /**
  * Return the running Bun runtime.
  * @returns the Bun runtime, or undefined under Node.
  */
 export function bunRuntime(): BunRuntime | undefined {
-  if (typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string') return undefined
+  if (typeof process === 'undefined' || typeof (process.versions as NodeJS.ProcessVersions & { bun?: string }).bun !== 'string') return undefined
   return (globalThis as { Bun?: BunRuntime }).Bun
 }
 
@@ -69,10 +88,24 @@ export function resolveBunSpecifier(
   bun: BunRuntime, specifier: string, parentURL: string, esm = true,
 ): ResolveResult {
   if (isBuiltin(specifier)) return { url: specifier, format: 'builtin' }
-  const parent = parentURL.startsWith('file:') ? fileURLToPath(parentURL) : parentURL
+  const parent = bunParentPath(parentURL, specifier)
   const resolved = resolveBunTarget(bun, specifier, parent, esm)
   if (isBuiltin(resolved)) return { url: resolved, format: 'builtin' }
-  return { url: pathToFileURL(resolved).href, format: 'module' }
+  if (resolved.startsWith('file:')) return { url: resolved, format: formatForFile(url.fileURLToPath(resolved)) }
+  if (!path.isAbsolute(resolved)) {
+    return { url: resolved, format: resolved.startsWith('data:') ? 'module' : 'builtin' }
+  }
+  return { url: url.pathToFileURL(resolved).href, format: formatForFile(resolved) }
+}
+
+function formatForFile(targetPath: string): ResolveResult['format'] {
+  switch (path.extname(targetPath).toLowerCase()) {
+    case '.json': return 'json'
+    case '.wasm': return 'wasm'
+    case '.cjs':
+    case '.cts': return 'commonjs'
+    default: return 'module'
+  }
 }
 
 /**
@@ -87,7 +120,8 @@ export function createBunModuleLoader(bun: BunRuntime): ModuleLoaderV2 {
     loadCache,
     async import(specifier, parentURL, importAttributes) {
       const resolved = loader.resolveSync(parentURL, { specifier, attributes: importAttributes })
-      return await import(/* @vite-ignore */ resolved.url)
+      const attributes = Object.keys(importAttributes).length === 0 ? undefined : { with: importAttributes }
+      return await import(/* @vite-ignore */ resolved.url, attributes)
     },
     resolveSync(parentURL, request) {
       return resolveBunSpecifier(bun, request.specifier, parentURL)
